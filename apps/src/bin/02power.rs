@@ -1,8 +1,7 @@
 #![no_std]
 #![no_main]
 
-#[macro_use]
-extern crate user_lib;
+use antares_app::println;
 
 const SIZE: usize = 10;
 const P: u32 = 3;

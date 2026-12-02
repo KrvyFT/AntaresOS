@@ -87,7 +87,8 @@ impl Image<'_> {
         if raw[..4] == [0xff; 4] {
             return Err(ImageError::NoImage);
         }
-        if &raw[..4] != b"KAPP" || le_u32(&raw, 4) != 1 {
+        // AAPP v1 keeps the KAPP v1 layout so existing QSPI images still boot.
+        if !matches!(&raw[..4], b"AAPP" | b"KAPP") || le_u32(&raw, 4) != 1 {
             return Err(ImageError::InvalidHeader);
         }
 

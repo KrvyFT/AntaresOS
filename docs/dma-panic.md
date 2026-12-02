@@ -1,6 +1,6 @@
 # STM32H743 上的 DMA panic 输出
 
-在 `kr-stm-os` 中，正常日志先进入 `TX_QUEUE`，再由启动代码调用 `ConsoleDriver::wait_for_write()`，在等待期间通过 `poll()` 发送。panic 发生后，执行流进入 panic handler，因此 panic handler 直接用 **DMA1 Stream 0 将 AXI SRAM 中的错误消息送到 USART1**。CPU 负责准备消息、配置传输和检查结果，DMA 负责逐字节搬运。
+在 `AntaresOS` 中，正常日志先进入 `TX_QUEUE`，再由启动代码调用 `ConsoleDriver::wait_for_write()`，在等待期间通过 `poll()` 发送。panic 发生后，执行流进入 panic handler，因此 panic handler 直接用 **DMA1 Stream 0 将 AXI SRAM 中的错误消息送到 USART1**。CPU 负责准备消息、配置传输和检查结果，DMA 负责逐字节搬运。
 
 ```text
 控制路径   USART1_TX 请求 → DMAMUX1 通道 0 → DMA1 Stream 0
@@ -88,6 +88,6 @@ stream.ndtr.write(|w| w.ndt().bits(len as u16));
 
 ## 6. 在板上观察
 
-当前入口在发完启动消息并拉高 PC13 后主动触发 `panic!("Done!")`。用 3.3 V USB 转串口连接 MCU 的 PA9（接转接器 RX）和 GND，终端设为 **19 200 baud、8N1**。复位后应看到带 `[kernel panic]` 前缀的消息。若在驱动初始化前触发 panic，程序会停在 handler，串口跳过发送。
+如需验证这条故障路径，可在板级初始化且启动日志已发送后临时加入 `panic!("DMA test")`，再编译和烧录。用 3.3 V USB 转串口连接 MCU 的 PA9（接转接器 RX）和 GND，终端设为 **19 200 baud、8N1**。复位后应看到带 `[kernel panic]` 前缀的消息。若在驱动初始化前触发 panic，程序会停在 handler，串口跳过发送。
 
 用 VS Code 调试时，可在设置 `DMAT` 前打断点，查看 DMA1 Stream 0 的 `M0AR`、`PAR`、`NDTR` 和 DMAMUX1 的 `CCR[0]`。然后继续运行，让 DMA 和 USART 完成发送。用 `NDTR` 对照还剩多少字节，再用 `TCIF0` 和 `TC` 区分 DMA 搬运结束与串口线上发送结束。

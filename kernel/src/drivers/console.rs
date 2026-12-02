@@ -7,6 +7,7 @@ use core::{
 
 use cortex_m::interrupt::{self, Mutex};
 use heapless::Deque;
+use log::Log;
 use stm32h7xx_hal::{
     dma::dma::Stream0,
     hal::serial::Write as _,
@@ -27,7 +28,10 @@ pub enum WriteError {
     Full,
 }
 
-pub fn try_print(message: &str) -> Result<(), WriteError> {
+/// Formats and enqueues a whole message without waiting for USART1.
+fn print(args: fmt::Arguments<'_>) -> Result<(), WriteError> {
+    let mut message = heapless::String::<MAX_MESSAGE_BYTES>::new();
+    message.write_fmt(args).map_err(|_| WriteError::TooLong)?;
     try_write(message.as_bytes())
 }
 
@@ -68,16 +72,6 @@ impl ConsoleDriver {
         }
     }
 
-    /// Formats a message and waits for it to be sent.
-    ///
-    /// Panics if the message does not fit in the buffer or queue.
-    pub(crate) fn print_fmt(&mut self, args: fmt::Arguments<'_>) {
-        let mut message = heapless::String::<MAX_MESSAGE_BYTES>::new();
-        message.write_fmt(args).unwrap();
-        try_print(message.as_str()).unwrap();
-        self.wait_for_write();
-    }
-
     /// Attempts to write one byte, retaining it while USART1 is busy.
     pub fn poll(&mut self) {
         if self.pending.is_none() {
@@ -102,4 +96,42 @@ impl ConsoleDriver {
             core::hint::spin_loop();
         }
     }
+}
+
+struct ConsoleLogger;
+
+impl Log for ConsoleLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::max_level()
+    }
+
+    fn log(&self, record: &log::Record) {
+        let color = match record.level() {
+            log::Level::Error => "\x1b[31m",
+            log::Level::Warn => "\x1b[33m",
+            log::Level::Info => "\x1b[32m",
+            log::Level::Debug => "\x1b[34m",
+            log::Level::Trace => "\x1b[35m",
+        };
+        let _ = print(format_args!(
+            "{color}[{}] {}\x1b[0m\r\n",
+            record.level(),
+            record.args()
+        ));
+    }
+
+    fn flush(&self) {
+        // The owner of USART1 drains the queue via ConsoleDriver::wait_for_write.
+    }
+}
+
+pub fn init_logger() {
+    static LOGGER: ConsoleLogger = ConsoleLogger;
+
+    let level = option_env!("LOG")
+        .unwrap_or("info")
+        .parse()
+        .unwrap_or(log::LevelFilter::Off);
+    log::set_logger(&LOGGER).unwrap();
+    log::set_max_level(level);
 }

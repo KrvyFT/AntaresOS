@@ -31,7 +31,7 @@ pub(super) fn encode(apps: &[App]) -> Result<Vec<u8>, String> {
     }
 
     let mut image = vec![0; total_len];
-    image[..4].copy_from_slice(b"KAPP");
+    image[..4].copy_from_slice(b"AAPP");
     write_u32s(
         &mut image[4..HEADER_SIZE],
         [

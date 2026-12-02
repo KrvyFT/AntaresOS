@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use user_lib::println;
+use antares_app::println;
 
 #[unsafe(no_mangle)]
 fn main() -> i32 {

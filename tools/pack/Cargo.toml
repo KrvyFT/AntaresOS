@@ -1,5 +1,5 @@
 [package]
-name = "pack"
+name = "antares-pack"
 version = "0.1.0"
 edition = "2024"
 publish = false

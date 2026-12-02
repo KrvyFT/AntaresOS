@@ -12,20 +12,20 @@ PROFILE ?= debug
 TARGET := thumbv7em-none-eabihf
 CARGO_PROFILE = $(if $(filter debug,$(PROFILE)),dev,$(PROFILE))
 ARTIFACT_DIR := $(CARGO_TARGET_DIR)/$(TARGET)/$(PROFILE)
-KERNEL_ELF := $(ARTIFACT_DIR)/kr-stm-os
+KERNEL_ELF := $(ARTIFACT_DIR)/antares-os
 BUILD_ARGS = --locked --target $(TARGET) --target-dir "$(CARGO_TARGET_DIR)" \
 	--profile $(CARGO_PROFILE) $(CARGO_FLAGS)
 
 .PHONY: build build-apps
 build:
-	$(CARGO) build $(BUILD_ARGS) -p kr-stm-os
+	$(CARGO) build $(BUILD_ARGS) -p antares-os
 
 build-apps:
-	$(CARGO) build $(BUILD_ARGS) -p user_lib --bins
+	$(CARGO) build $(BUILD_ARGS) -p antares-app --bins
 
 # Application images
-# Cargo uses the file stem as the binary name for apps in user/src/bin.
-APPS ?= $(sort $(basename $(notdir $(wildcard user/src/bin/*.rs))))
+# Cargo uses the file stem as the binary name for apps in apps/src/bin.
+APPS ?= $(sort $(basename $(notdir $(wildcard apps/src/bin/*.rs))))
 OUTPUT_DIR ?= output
 QSPI_IMAGE ?= $(OUTPUT_DIR)/apps.img
 

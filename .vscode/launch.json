@@ -2,10 +2,10 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Debug STM32H743VGT6",
+      "name": "Debug AntaresOS (STM32H743VGT6)",
       "type": "probe-rs-debug",
       "request": "launch",
-      "preLaunchTask": "Build kr-stm-os",
+      "preLaunchTask": "Build AntaresOS",
       "chip": "STM32H743VGTx",
       "wireProtocol": "Swd",
       "flashingConfig": {
@@ -15,7 +15,7 @@
       "coreConfigs": [
         {
           "coreIndex": 0,
-          "programBinary": "${workspaceFolder}/target/thumbv7em-none-eabihf/debug/kr-stm-os",
+          "programBinary": "${workspaceFolder}/target/thumbv7em-none-eabihf/debug/antares-os",
           "svdFile": "${workspaceFolder}/tools/svd/STM32H743.svd"
         }
       ]

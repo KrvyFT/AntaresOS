@@ -3,17 +3,17 @@
 .section .text.batch_trap,"ax",%progbits
 
 .p2align 2
-.global __kr_run_app
-.type __kr_run_app,%function
+.global __antares_run_app
+.type __antares_run_app,%function
 .thumb_func
-__kr_run_app:
+__antares_run_app:
     @ The C ABI carries the initial PSP and final exit code in r0.
     dsb
     svc     #0
-.global __kr_resume_kernel
-__kr_resume_kernel:
+.global __antares_resume_kernel
+__antares_resume_kernel:
     bx      lr
-.size __kr_run_app, . - __kr_run_app
+.size __antares_run_app, . - __antares_run_app
 
 .p2align 2
 .global SVCall

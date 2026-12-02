@@ -11,6 +11,8 @@ use stm32h7xx_hal::{
 
 use crate::drivers::{console::ConsoleDriver, qspi::W25q64jv};
 
+pub(crate) const CONSOLE_BAUD: u32 = 19_200;
+
 pub struct Board {
     pub console: ConsoleDriver,
     pub led: PC13<Output>,
@@ -36,7 +38,12 @@ impl Board {
         let rx = gpioa.pa10.into_alternate();
         let serial = dp
             .USART1
-            .serial((tx, rx), 19_200.bps(), ccdr.peripheral.USART1, &ccdr.clocks)
+            .serial(
+                (tx, rx),
+                CONSOLE_BAUD.bps(),
+                ccdr.peripheral.USART1,
+                &ccdr.clocks,
+            )
             .unwrap();
 
         let (tx, _rx) = serial.split();

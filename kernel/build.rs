@@ -4,5 +4,5 @@ fn main() {
     // cortex-m-rt's link.x includes memory.x from the kernel crate.
     println!("cargo:rustc-link-search={manifest_dir}");
     // Only the kernel uses the cortex-m-rt startup and memory layout.
-    println!("cargo:rustc-link-arg-bin=kr-stm-os=-Tlink.x");
+    println!("cargo:rustc-link-arg-bins=-Tlink.x");
 }

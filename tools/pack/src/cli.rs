@@ -1,7 +1,7 @@
 use std::{env, ffi::OsStr, path::PathBuf};
 
-pub(super) const USAGE: &str = "Usage: pack -o <IMAGE> [--] [ELF ...]\n\n\
-    Pack ARM ELF files into a KAPP v1 image in the given boot order.\n\n\
+pub(super) const USAGE: &str = "Usage: antares-pack -o <IMAGE> [--] [ELF ...]\n\n\
+    Pack ARM ELF files into an AAPP v1 image in the given boot order.\n\n\
     Options:\n  -o, --output <IMAGE>  Image output path\n  -h, --help            Print help";
 
 pub(super) struct Args {

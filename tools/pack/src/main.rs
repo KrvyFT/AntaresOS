@@ -15,7 +15,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            eprintln!("pack: {error}\n\n{USAGE}");
+            eprintln!("{}: {error}\n\n{USAGE}", env!("CARGO_PKG_NAME"));
             return ExitCode::from(2);
         }
     };
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("pack: {error}");
+            eprintln!("{}: {error}", env!("CARGO_PKG_NAME"));
             ExitCode::FAILURE
         }
     }

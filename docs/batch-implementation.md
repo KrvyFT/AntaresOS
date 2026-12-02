@@ -1,8 +1,8 @@
-# kr-stm-os 批处理系统实施指南
+# AntaresOS 批处理系统实施指南
 
 目标是在 STM32H743VGT6 上从片内 Flash 启动内核，从板载 W25Q64JV 读取应用镜像，把每个应用装入 AXI SRAM，逐个在非特权态运行。第一版验收时，串口应显示两个应用按顺序运行并退出，最后显示批处理完成。
 
-当前内核可以从 W25Q64JV 装载 KAPP 镜像，使用 SVC 进入应用、将串口字节入队并获取退出码。用户 crate 提供示例应用、应用链接脚本和 Thumb 入口，主机打包器生成 `output/apps.img`。验证基本 SVC 路径请使用只返回整数的测试应用。板级接线来自你提供的 W25Q64JV 原理图片段，本文没有做实板读写或烧录验证。相关代码见 [内核入口](../kernel/src/main.rs)、[板级初始化](../kernel/src/board.rs)、[应用链接脚本](../user/link.x) 、[应用入口](../user/src/runtime.rs) 和 [应用启动与退出指南](svc-app-start-exit.md)。
+当前内核可以从 W25Q64JV 装载 AAPP 镜像，使用 SVC 进入应用、将串口字节入队并获取退出码。用户 crate 提供示例应用、应用链接脚本和 Thumb 入口，主机打包器生成 `output/apps.img`。验证基本 SVC 路径请使用只返回整数的测试应用。板级接线来自你提供的 W25Q64JV 原理图片段，本文没有做实板读写或烧录验证。相关代码见 [内核入口](../kernel/src/main.rs)、[板级初始化](../kernel/src/board.rs)、[应用链接脚本](../apps/link.x) 、[应用入口](../apps/src/runtime.rs) 和 [应用启动与退出指南](svc-app-start-exit.md)。
 
 ## 1. 先分清三种地址
 
@@ -14,7 +14,7 @@
 | W25Q64JV 芯片偏移 | `0x000000`–`0x7FFFFF` | 8 MiB 掉电保留空间。本方案先把 `apps.img` 放在偏移 0 |
 | QUADSPI 映射窗口的已装芯片范围 | `0x9000_0000`–`0x907F_FFFF` | 启用 memory-mapped 读后，CPU 可以用窗口基址加 NOR 偏移读取。烧录工具也可用这个基址为外部存储定址 |
 
-例如，镜像里的文件字节位于 NOR 偏移 `0x1000`。间接读传 `0x001000` 给控制器。映射读时访问 `0x9000_1000`。应用真正的运行地址由 ELF 决定，可能是 `0x2406_0000`。这三个数字分别回答“芯片里放哪”“CPU 用哪个窗口读”“程序从哪执行”。链接脚本和烧录地址各自解决其中一个问题。见 [内核内存布局](../kernel/memory.x)、[应用内存布局](../user/link.x) 和 [STM32H743 RM0433，Memory map 与 QUADSPI](https://www.st.com/resource/en/reference_manual/rm0433-stm32h7-series-and-stm32h7rs-lines-armbased-32bit-mcus-stmicroelectronics.pdf)。
+例如，镜像里的文件字节位于 NOR 偏移 `0x1000`。间接读传 `0x001000` 给控制器。映射读时访问 `0x9000_1000`。应用真正的运行地址由 ELF 决定，可能是 `0x2406_0000`。这三个数字分别回答“芯片里放哪”“CPU 用哪个窗口读”“程序从哪执行”。链接脚本和烧录地址各自解决其中一个问题。见 [内核内存布局](../kernel/memory.x)、[应用内存布局](../apps/link.x) 和 [STM32H743 RM0433，Memory map 与 QUADSPI](https://www.st.com/resource/en/reference_manual/rm0433-stm32h7-series-and-stm32h7rs-lines-armbased-32bit-mcus-stmicroelectronics.pdf)。
 
 ```text
 主机编译内核 ELF ── SWD / probe-rs ──→ 片内 Flash ── 复位启动内核
@@ -71,23 +71,25 @@ W25Q64JV 的 64 Mbit 对应 8 MiB。**页**是编程边界，大小 256 B。**�
 ### 3.1 先认识 ELF 和 apps.img
 
 ```bash
-cargo build --locked -p user_lib --bin 00hello
-cargo build --locked --release -p user_lib --bins
+cargo build --locked -p antares-app --bin 00hello
+cargo build --locked --release -p antares-app --bins
 readelf -h -lW target/thumbv7em-none-eabihf/release/00hello
 llvm-objdump -d target/thumbv7em-none-eabihf/release/00hello
 ```
 
-ELF 带有入口、段表、符号和调试信息，可用于检查和调试。当前 `hello` 的入口值是 `0x2406_0001`。最低位标记 Thumb，指令实际位于 `0x2406_0000`。应用链接脚本为代码与数据定义不同的 `PT_LOAD`。对每个段，`p_filesz` 是 ELF 里已有的初始化字节数，`p_memsz` 是运行时要占用的内存长度。两者的差额需要在装载时清零。直接把 ELF 文件从开头复制进 SRAM 会把文件头也写到应用入口，CPU 就无法按预期取指。见 [应用链接脚本](../user/link.x) 和 [Arm ELF 规范](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst)。
+ELF 带有入口、段表、符号和调试信息，可用于检查和调试。当前 `hello` 的入口值是 `0x2406_0001`。最低位标记 Thumb，指令实际位于 `0x2406_0000`。应用链接脚本为代码与数据定义不同的 `PT_LOAD`。对每个段，`p_filesz` 是 ELF 里已有的初始化字节数，`p_memsz` 是运行时要占用的内存长度。两者的差额需要在装载时清零。直接把 ELF 文件从开头复制进 SRAM 会把文件头也写到应用入口，CPU 就无法按预期取指。见 [应用链接脚本](../apps/link.x) 和 [Arm ELF 规范](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst)。
 
-运行 `make pack-apps` 构建应用并生成 `output/apps.img`。默认按 `user/src/bin/*.rs` 的文件名升序打包，目前是 `00hello`、`01store_fault`。用 `PROFILE=release` 选择发布版，或者用 `APPS` 显式指定应用列表和顺序。也可以直接运行 `cargo pack -- -o output/apps.img -- <应用ELF路径>` 打包已有 ELF。
+运行 `make pack-apps` 构建应用并生成 `output/apps.img`。默认按 `apps/src/bin/*.rs` 的文件名升序打包，目前是 `00hello`、`01store_fault`、`02power`。用 `PROFILE=release` 选择发布版，或者用 `APPS` 显式指定应用列表和顺序。也可以直接运行 `cargo pack -- -o output/apps.img -- <应用ELF路径>` 打包已有 ELF。
 
 打包器按指定顺序读取应用 ELF，检查为小端 ARM 32 位可执行文件，提取入口和 `PT_LOAD`。Makefile 从当前源码推导应用列表，避免把残留构建产物误打包。应用仍在同一个固定 RAM 区轮流运行，应用目录存放在 NOR，更新镜像时无需重编内核。本机的 `/home/krvy/Projects/krunix/os/build.rs` 则通过 `.incbin` 把应用并入内核。
 
-KAPP v1 的整数统一用小端 `u32` 并逐字段编码，镜像偏移一律从镜像首字节算起。文件从前往后依次是镜像头、应用表、所有段表、段负载。解析时检查这四块的边界和顺序，段的目标地址独立验证。
+AAPP v1 的整数统一用小端 `u32` 并逐字段编码，镜像偏移一律从镜像首字节算起。文件从前往后依次是镜像头、应用表、所有段表、段负载。解析时检查这四块的边界和顺序，段的目标地址独立验证。
+
+打包器写入 `AAPP`，内核同时接受旧的 `KAPP` v1。两种标识使用相同的布局，CRC32 仍覆盖镜像头里的实际标识字节。
 
 | 内容 | 字段 |
 | --- | --- |
-| 24 B 镜像头 | `magic[4] = "KAPP"`、`version = 1`、`total_len`、`app_count`、`app_table_offset`、`image_crc32` |
+| 24 B 镜像头 | `magic[4] = "AAPP"`、`version = 1`、`total_len`、`app_count`、`app_table_offset`、`image_crc32` |
 | 28 B 应用表项 | `name[16]`（短 ASCII 名，零填充）、`entry`（保留 Thumb 位）、`segment_count`、`segment_table_offset` |
 | 20 B 段表项 | `dst_addr`、`payload_offset`、`file_len`、`mem_len`、`flags`（沿用 ELF 的 R/W/X 位） |
 | 负载 | 各段的 `file_len` 字节，`mem_len - file_len` 由内核清零 |
@@ -169,7 +171,7 @@ SVC 是程序主动执行的指令，行为类似 `krunix` 的 `ecall`。IRQ 由
 - 初始化基本帧里的通用寄存器。为了避免泄露内核寄存器内容，切换时也要给应用的 `r4–r11` 确定初值。版本一只允许已验证的基本帧路径。
 - 写好 PSP 和 `CONTROL.nPRIV = 1`，按要求执行指令同步。Handler 通过 `EXC_RETURN = 0xFFFF_FFFD` 发起基本帧异常返回，CPU 从 PSP 弹出应用帧，进入**非特权 Thread mode + PSP**。这个返回码选择 Thread 和 PSP，`CONTROL.nPRIV` 决定返回后的特权级。
 
-至此应用的第一条指令才开始执行。与 `krunix` 构造 `sepc`、用户 SP 和 `sstatus` 后 `sret` 的目标一致。具体的寄存器、栈和返回指令按 Cortex-M7 的规则设置。见 [Rust 应用入口](../user/src/runtime.rs) 和 [Arm Cortex-M7 手册，Exception return 表](https://documentation-service.arm.com/static/61efd8352dd99944d05142d1)。
+至此应用的第一条指令才开始执行。与 `krunix` 构造 `sepc`、用户 SP 和 `sstatus` 后 `sret` 的目标一致。具体的寄存器、栈和返回指令按 Cortex-M7 的规则设置。见 [Rust 应用入口](../apps/src/runtime.rs) 和 [Arm Cortex-M7 手册，Exception return 表](https://documentation-service.arm.com/static/61efd8352dd99944d05142d1)。
 
 #### 第三步：应用请求 write，内核办完后返回应用
 
@@ -211,7 +213,7 @@ Rust 侧检查 128 B 上限和整块应用 SRAM 范围，空写入直接返回 0
 
 ### 6.1 现有代码已经提供的语义
 
-当前 `Board` 持有 `ConsoleDriver`。它独占 USART1 TX，另留 DMA1 Stream 0 给内核 panic。普通调用通过 `try_print(&str)` 把一条消息完整复制到 1024 B 队列。最多 128 B，剩余空间不足就返回 `Full`，队列不变。入队在短临界区里完成，所以**一次调用内的字节不会被另一个生产者插进去**。`poll()` 从队列取一个字节，USART 暂时忙时用 `pending` 保留它。只有主程序调用 `poll()` 或 `wait_for_write()`，普通输出才前进。UART 一条 TX 线一次发送一位，所谓同时发送实际是多个代码路径同时提交消息。见 [控制台实现](../kernel/src/drivers/console.rs) 和 [panic DMA 实现](../kernel/src/drivers/console/panic_dma.rs)。
+当前 `Board` 持有 `ConsoleDriver`。它独占 USART1 TX，另留 DMA1 Stream 0 给内核 panic。内核 logger 通过 `try_write(&[u8])` 把整条消息复制到 1024 B 队列。最多 128 B，剩余空间不足就返回 `Full`，队列不变。入队在短临界区里完成，所以**一次调用内的字节不会被另一个生产者插进去**。`poll()` 从队列取一个字节，USART 暂时忙时用 `pending` 保留它。只有主程序调用 `poll()` 或 `wait_for_write()`，普通输出才前进。UART 一条 TX 线一次发送一位，所谓同时发送实际是多个代码路径同时提交消息。见 [控制台实现](../kernel/src/drivers/console.rs) 和 [panic DMA 实现](../kernel/src/drivers/console/panic_dma.rs)。
 
 在 19200、8N1 下，一个数据字节通常占 10 个线路位。128 B 连续发完约 67 ms，1024 B 约 0.53 s。把一整条发送放进高优先级 handler 轮询，会让低优先级工作等很久。临界区只保护队列和发送状态的短操作，等待 UART 就绪应在临界区外。
 
@@ -223,7 +225,7 @@ Rust 侧检查 128 B 上限和整块应用 SRAM 范围，空写入直接返回 0
 IRQ 事件摘要 ───┘
 ```
 
-用户程序通过 `svc #2` 提交地址和长度。 `sys_write` 检查零长度、128 B 限额和应用 SRAM 范围，再调用 `try_write(&[u8])`。 `try_print(&str)` 复用同一接口。队列保存已复制的字节，容量不足时整段拒绝。成功结果或负错误码写回 PSP 帧，应用继续。应用结束后，批处理将结果日志入队并轮询发送。 [写入实现](../kernel/src/trap.rs) · [控制台](../kernel/src/drivers/console.rs)
+用户程序通过 `svc #2` 提交地址和长度。 `sys_write` 检查零长度、128 B 限额和应用 SRAM 范围，再调用 `try_write(&[u8])`。 内核 logger 复用同一接口。队列保存已复制的字节，容量不足时整段拒绝。成功结果或负错误码写回 PSP 帧，应用继续。应用结束后，批处理将结果日志入队并轮询发送。 [写入实现](../kernel/src/trap.rs) · [控制台](../kernel/src/drivers/console.rs)
 
 如果两条生产路径分别提交 `[kernel] ready\n` 和 `[app] hello\n`，处理器先让哪条成功入队，哪条先出现在串口。可以保证两条各自完整，不能依赖同一时刻的生产者之间固定先后。想复查先后可由内核在入队时加序号。IRQ 日志要短，队列满时记录丢弃计数或延迟生成诊断。用户大量输出时，可以按应用限制提交频率或预留内核日志容量，避免把关键消息挤掉。
 
@@ -231,7 +233,7 @@ IRQ 事件摘要 ───┘
 
 | 方案 | 发送进度来自哪里 | 限制与适用阶段 |
 | --- | --- | --- |
-| **最小验证：入队，返回内核后冲洗** | 应用结束后，批处理用 `print_fmt()` 追加结果日志并轮询发完 | 修改量最小，适用于短应用。应用持续运行时内容可能积在队列里。满了就返回错误，应用此时忙等重试没有用，因为消费者还在等应用退出 |
+| **最小验证：入队，返回内核后冲洗** | 应用结束后，批处理先发完应用输出，再追加并发送结果日志 | 修改量最小，适用于短应用。应用持续运行时内容可能积在队列里。满了就返回错误，应用此时忙等重试没有用，因为消费者还在等应用退出 |
 | **持续输出：TX IRQ 消费队列** | TX 就绪触发 USART1 ISR。ISR 在硬件可收时写入字节，队列空时关 TX 就绪中断。生产者重新入队后启动发送 | 适合要边运行边看日志的应用，不需要把驱动从主函数临时借给 SVC。需要用短临界区把“入队并启动”与“判空并关闭”协调起来 |
 | **后续扩展：DMA 分块** | DMA 从内核的发送缓冲区往 TDR 写字节，完成 IRQ 安排下一块 | 吞吐量更高。要管理 DMA 可访问的缓冲区、缓存一致性、块生命周期以及 panic 接管协议。在目前的 19200 波特率下优先把队列和 IRQ 做正确 |
 

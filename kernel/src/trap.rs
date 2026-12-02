@@ -125,8 +125,8 @@ enum ExceptionAction {
 }
 
 unsafe extern "C" {
-    fn __kr_run_app(frame: *mut BasicExceptionFrame) -> i32;
-    static __kr_resume_kernel: u8;
+    fn __antares_run_app(frame: *mut BasicExceptionFrame) -> i32;
+    static __antares_resume_kernel: u8;
     fn DefaultHandler();
 }
 
@@ -158,7 +158,7 @@ unsafe extern "C" fn dispatch_exception(
         if app_active && exc_return == THREAD_MSP_BASIC {
             let frame = msp.cast::<BasicExceptionFrame>();
             let pc = unsafe { ptr::addr_of!((*frame).pc).read_volatile() };
-            if pc == (&raw const __kr_resume_kernel) as u32 {
+            if pc == (&raw const __antares_resume_kernel) as u32 {
                 let initial_psp = unsafe { ptr::addr_of!((*frame).r0).read_volatile() };
                 // Handler mode is still using MSP, so PSP can be prepared in Rust.
                 unsafe { psp::write(initial_psp) };
@@ -207,7 +207,7 @@ unsafe fn dispatch_app_svc(msp: *mut u8, frame: *mut BasicExceptionFrame) -> Exc
 
 unsafe fn finish_app(msp: *mut u8, code: u32) -> ExceptionAction {
     // The suspended kernel's hardware frame follows the entry's software save area.
-    // Write r0 there so hardware unstacking delivers the code to __kr_run_app.
+    // Write r0 there so hardware unstacking delivers the code to __antares_run_app.
     let kernel_frame = msp
         .wrapping_add(KERNEL_SAVE_BYTES)
         .cast::<BasicExceptionFrame>();
@@ -237,7 +237,7 @@ pub(crate) unsafe fn run_app(entry: u32, stack_top: u32) -> i32 {
             xpsr: 1 << 24,
         });
         APP_ACTIVE.store(true, Ordering::Release);
-        let code = __kr_run_app(frame);
+        let code = __antares_run_app(frame);
         APP_ACTIVE.store(false, Ordering::Release);
         code
     }

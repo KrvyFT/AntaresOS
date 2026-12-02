@@ -15,32 +15,32 @@ pub(crate) const APP_STACK_TOP: u32 = 0x2408_0000;
 pub fn _inspect(flash: &mut W25q64jv, console: &mut ConsoleDriver) {
     let result = (|| {
         let mut image = Image::open(flash)?;
-        console.print_fmt(format_args!("KAPP: {} app(s)\r\n", image.app_count()));
+        log::info!("AAPP: {} app(s)", image.app_count());
+        console.wait_for_write();
 
         for index in 0..image.app_count() {
             let app = image.validate_app(index)?;
-            console.print_fmt(format_args!(
-                "[{index}] {} entry={:#010x}\r\n",
-                app.name(),
-                app.entry(),
-            ));
+            log::info!("[{index}] {} entry={:#010x}", app.name(), app.entry());
+            console.wait_for_write();
 
             for segment in app.segments() {
-                console.print_fmt(format_args!(
-                    "  dst={:#010x} src={:#x} file={} mem={} flags={:#x}\r\n",
+                log::info!(
+                    "  dst={:#010x} src={:#x} file={} mem={} flags={:#x}",
                     segment.dst_addr,
                     segment.payload_offset,
                     segment.file_len,
                     segment.mem_len,
                     segment.flags,
-                ));
+                );
+                console.wait_for_write();
             }
         }
         Ok::<(), image::ImageError>(())
     })();
 
     if let Err(error) = result {
-        console.print_fmt(format_args!("KAPP error: {error:?}\r\n"));
+        log::error!("AAPP error: {error:?}");
+        console.wait_for_write();
     }
 }
 
@@ -59,6 +59,8 @@ pub(crate) unsafe fn run(
             let app = loader::load(&mut image, index)?;
             trap::run_app(app.entry, app.stack_top)
         };
+        // Drain the app's output before queuing its status, even if logging is off.
+        console.wait_for_write();
         match trap::take_app_fault() {
             Some((pc, cfsr)) => {
                 const DACCVIOL: u32 = 1 << 1;
@@ -72,15 +74,14 @@ pub(crate) unsafe fn run(
                     _ => "unknown fault",
                 };
 
-                console.print_fmt(format_args!(
-                    "\x1b[33mapp[{index}] faulted: {reason} (pc={pc:#010x})\x1b[0m\r\n"
-                ));
+                log::warn!("app[{index}] faulted: {reason} (pc={pc:#010x})");
             }
             None => {
-                console.print_fmt(format_args!("app[{index}] exited: {code}\r\n\n"));
+                log::info!("app[{index}] exited: {code}");
             }
         }
+        console.wait_for_write();
     }
-    console.print_fmt(format_args!("Batch complete\r\n"));
+    log::info!("Batch complete");
     Ok(())
 }

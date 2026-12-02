@@ -3,6 +3,25 @@
 version = 4
 
 [[package]]
+name = "antares-app"
+version = "0.1.0"
+dependencies = [
+ "heapless",
+]
+
+[[package]]
+name = "antares-os"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "heapless",
+ "log",
+ "nb 1.1.0",
+ "stm32h7xx-hal",
+]
+
+[[package]]
 name = "bare-metal"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -153,15 +172,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "kr-stm-os"
-version = "0.1.0"
-dependencies = [
- "cortex-m",
- "cortex-m-rt",
- "heapless",
- "nb 1.1.0",
- "stm32h7xx-hal",
-]
+name = "log"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "nb"
@@ -290,13 +304,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "user_lib"
-version = "0.1.0"
-dependencies = [
- "heapless",
-]
 
 [[package]]
 name = "vcell"
