@@ -76,6 +76,8 @@ pub(crate) unsafe fn run_app(entry: u32, stack_top: u32) -> i32 {
 
 `SVCall`、`UsageFault` 和 `MemoryManagement` 共用一段汇编入口。Rust 用 `global_asm!` 和 `include_str!` 引入 `svc.s`，并传入分发函数符号和动作常量。入口在压栈前读取 MSP，用 `{r3, lr}` 暂存 `EXC_RETURN` 并保持 MSP 的八字节对齐，再把原 MSP、`EXC_RETURN` 和 IPSR 传给 Rust。直接从汇编进入确保这些操作发生在 Rust 函数建立自己的栈帧之前。 [汇编入口](../kernel/src/trap/svc.s) · [Rust 分发](../kernel/src/trap.rs)
 
+Rust 分发器返回动作编号，汇编据此选择 `StartApp`、`ResumeApp`、`FinishApp` 或 `DefaultHandler`。这个编号在活 `r0` 中传递，与硬件帧中的业务结果是两个值。退出和可恢复 Fault 共用 `finish_app()`，它在入口捕获的 MSP 之上加 40 字节找到内核基本帧。完整源码、动作表和 PSP 范围检查见[第二章](chapter-2-batch-system.md)。
+
 ### 3.1 内核进入 `svc #0`
 
 1. `__kr_run_app` 执行 `dsb` 和 `svc #0`。硬件在 MSP 保存内核帧，帧里的 PC 指向紧随 SVC 的 `__kr_resume_kernel`。
@@ -130,7 +132,11 @@ fn sys_write(addr: u32, len: u32) -> i32 {
 在 [batch.rs](../kernel/src/batch.rs) 中定义以下函数。它借用已经初始化的 Flash 和控制台驱动，格式化和发送由控制台自己的 `print_fmt()` 完成。
 
 ```rust
-pub(crate) unsafe fn run(    flash: &mut W25q64jv,
+/// # Safety
+/// Call in privileged Thread mode on MSP with SVC available.
+/// The image must contain trusted apps that use basic exception frames.
+pub(crate) unsafe fn run(
+    flash: &mut W25q64jv,
     console: &mut ConsoleDriver,
 ) -> Result<(), ImageError> {
     let mut image = Image::open(flash)?;
@@ -170,7 +176,7 @@ pub(crate) unsafe fn run(    flash: &mut W25q64jv,
 
 `Image::open()` 放在循环外，整份镜像只校验一次。应用都链接到 `0x2406_0000`，因此这一轮必须完成「装载 → 执行 → 退出」之后，下一轮才能覆盖 SRAM。镜像或装载错误由 `?` 返回给内核入口。
 
-完整的 MPU 初始化与 Fault 恢复见[第二章](chapter-2-batch-system.md)。检查 [main.rs](../kernel/src/main.rs) 模块声明区有 `mod trap;`。在板级初始化和启动日志之后，把 `Board` 持有的 Flash 和控制台句柄交给批处理，并在入口统一报告失败。
+完整的 MPU 初始化与 Fault 恢复见[第二章](chapter-2-batch-system.md)。检查 [main.rs](../kernel/src/main.rs) 模块声明区有 `mod trap;`。在 `Board::init()` 后调用 `trap::init_app_faults()`，启用 MPU 和两类 Fault。启动日志发送后，把 `Board` 持有的 Flash 和控制台句柄交给批处理，并在入口统一报告失败。
 
 ```rust
     // SAFETY: Boot is in privileged Thread mode on MSP. The batch image
@@ -185,7 +191,7 @@ pub(crate) unsafe fn run(    flash: &mut W25q64jv,
     panic!("Done!");
 ```
 
-`Board::init()` 已构造 `W25q64jv`，所以这里可以直接借用 `board.flash`。现有 `inspect()` 可以在需要查看镜像目录时单独调用。当前启动入口使用 `run()` 时，编译器可能提示保留下来的诊断函数未使用。
+`Board::init()` 已构造 `W25q64jv`，所以这里可以直接借用 `board.flash`。现有 `_inspect()` 可以在需要查看镜像目录时单独调用。当前启动入口使用 `run()` 时，编译器可能提示保留下来的诊断函数未使用。
 
 ## 5. 用退出码 `42` 做第一次验收
 
@@ -253,7 +259,7 @@ Batch complete
 | 第二次进入 `SVCall` | `LR = 0xfffffffd`。读 `[PSP]` 得到 `42`，`[PSP + 0x18] - 2` 处的半字是 `0xdf01` | 确认退出码进入应用帧，且调用号正确 |
 | 内核 `svc #0` 后一条指令 | `r0 = 42`，Thread mode 使用 MSP，`CONTROL.nPRIV = 0` | 确认恢复的是内核现场，退出码到达了返回寄存器 |
 
-GDB 中用 `disassemble __kr_run_app` 找到 `svc #0` 后面那条 `bx lr` 的地址。在那里设断点，可观察内核刚从退出异常返回的状态。查看基本帧时，`x/8wx $msp` 或 `x/8wx $psp` 的第一个字是 `r0`，第七个是 PC，第八个是 xPSR。对 MSP 的这条检查要在首次进 handler 且还未执行临时的 `push` 时做。
+GDB 中可用 `hbreak *&__kr_resume_kernel` 在 `svc #0` 后的 `bx lr` 处设断点，观察内核刚从退出异常恢复的状态。查看基本帧时，`x/8wx $msp` 或 `x/8wx $psp` 的第一个字是 `r0`，第七个是 PC，第八个是 xPSR。对 MSP 的这条检查要在首次进 handler 且还未执行临时的 `push` 时做。
 
 如果需要确认装载内容，可先停在 `__kr_run_app`。此时应用已装好，但尚未执行。用 `x/8hx 0x24060000` 查看 SRAM 入口的指令半字，再运行 `llvm-objdump -d target/thumbv7em-none-eabihf/debug/00exit42`，和 ELF 中的 `_start` 指令对照。
 
@@ -290,4 +296,4 @@ app[1] exited: 7
 Batch complete
 ```
 
-两个退出码都对，说明内核第一次退出后能继续迭代、在同一个 SRAM 地址加载下一应用，再完成一次上下文恢复。到这里再实现 `svc #2` 的串口写入，随后用原来的 `00hello` 验证用户态输出。
+两个退出码都对，说明内核第一次退出后能继续迭代、在同一个 SRAM 地址加载下一应用，再完成一次上下文恢复。接下来可用 `00hello` 验证当前已实现的 `svc #2`，或按 `01store_fault 00hello` 打包，观察受控的 MPU 故障是否能回到批处理继续执行。 [写入与故障实验](chapter-2-batch-system.md)

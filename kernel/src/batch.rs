@@ -12,7 +12,7 @@ pub(crate) const APP_START: u32 = 0x2406_0000;
 pub(crate) const APP_END: u32 = 0x2407_f000;
 pub(crate) const APP_STACK_TOP: u32 = 0x2408_0000;
 
-pub fn inspect(flash: &mut W25q64jv, console: &mut ConsoleDriver) {
+pub fn _inspect(flash: &mut W25q64jv, console: &mut ConsoleDriver) {
     let result = (|| {
         let mut image = Image::open(flash)?;
         console.print_fmt(format_args!("KAPP: {} app(s)\r\n", image.app_count()));
@@ -73,11 +73,11 @@ pub(crate) unsafe fn run(
                 };
 
                 console.print_fmt(format_args!(
-                    "app[{index}] faulted: {reason} (pc={pc:#010x})\r\n"
+                    "\x1b[33mapp[{index}] faulted: {reason} (pc={pc:#010x})\x1b[0m\r\n"
                 ));
             }
             None => {
-                console.print_fmt(format_args!("app[{index}] exited: {code}\r\n"));
+                console.print_fmt(format_args!("app[{index}] exited: {code}\r\n\n"));
             }
         }
     }

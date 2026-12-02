@@ -16,7 +16,7 @@ fn main() -> ! {
     let mut board = Board::init();
     trap::init_app_faults();
 
-    let _ = console::try_print("\r\nkr-stm-os booted\r\n");
+    let _ = console::try_print("\r\n\x1b[36mkr-stm-os booted\x1b[0m\r\n");
     board.led.set_low();
     board.console.wait_for_write();
     board.led.set_high();
@@ -30,5 +30,7 @@ fn main() -> ! {
             .print_fmt(format_args!("KAPP error: {error:?}\r\n"));
     }
 
-    panic!("Done!");
+    loop {
+        core::hint::spin_loop();
+    }
 }

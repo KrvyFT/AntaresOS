@@ -22,5 +22,11 @@ path = "src/bin/01store_fault.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "02power"
+path = "src/bin/02power.rs"
+test = false
+bench = false
+
 [dependencies]
 heapless = "0.9.3"

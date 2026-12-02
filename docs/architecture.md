@@ -24,7 +24,7 @@
 
 板级代码负责构造驱动，所以批处理接收的是已经初始化的 W25Q64JV 和控制台句柄。应用始终复用同一段 SRAM，`batch` 要等到 `trap::run_app()` 返回后才能装载下一个。 [应用切换和实板验证](svc-app-start-exit.md)
 
-`trap::init_app_faults()` 在批处理前设置应用 MPU 区域并启用 MemManage、UsageFault。通过来源和原因检查的应用故障共享内核恢复路径。 [故障处理与实验](chapter-2-batch-system.md)
+`trap::init_app_faults()` 在批处理前设置应用 MPU 区域并启用 MemManage、UsageFault。三个异常向量共用汇编入口，Rust 根据 IPSR、异常返回令牌与帧范围返回切换动作。可恢复的应用故障与正常退出共享内核恢复路径。 [故障处理与实验](chapter-2-batch-system.md)
 
 ## 链接与内存
 

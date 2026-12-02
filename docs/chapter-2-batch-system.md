@@ -25,15 +25,19 @@
 文档的验证顺序刻意沿这三层推进。主机先用 ELF 工具核对入口和段，再用打包器生成明确顺序的镜像。上板先看启动日志和 QSPI 读回，然后确认 SRAM 段的位置，最后用两个 SVC 断点看 CPU 切换的前后状态。这样每次排查只需回答眼前一个问题。例如串口只有启动提示时，不必立刻猜测 `r4` 是否恢复错了，先看内核有没有走到启动 SVC。若连启动分支都没进，问题已经在更窄的范围内。
 
 ```text
-主机   应用源码 -> 链接后的 ELF -> KAPP 镜像
-                                    |
-板级   W25Q64JV <-------------------+ 烧录
-           |
-内核   镜像目录 -> 校验 -> AXI SRAM -> 准备应用异常帧
-                                             |
-应用                       执行 _start <- 异常返回
-                                  |
-内核             下一项装载 <- 恢复现场 <- SVC exit
+Host    Rust -> ELF -> KAPP image
+        |
+        v
+Flash   W25Q64JV, offset 0
+        |
+        v
+Kernel  validate image -> load AXI SRAM -> build PSP frame
+        |
+        v
+App     SVC #0 return -> _start -> main -> exit -> SVC #1
+        |
+        v
+Kernel  restore MSP -> report result -> load next app
 ```
 
 ### 2.1.3 用哪些文件回答哪些问题
@@ -52,7 +56,7 @@
 
 当前内核支持启动、退出、用户态写入，以及有限的应用 Fault 恢复。先验证纯退出和 `00hello`，再用 `01store_fault` 验证 MPU 拒绝写入后批处理能够继续。 [SVC 与 Fault 汇编](../kernel/src/trap/svc.s)
 
-测试镜像由自己构建并用已知应用组成。CRC 可以发现内容变化或读取错误，特权状态限制部分硬件操作，MPU 才为具体地址范围提供运行期的访问约束。三者负责不同阶段，合起来才能说明板子运行程序时有怎样的保障。此处先把控制流接通，再逐步加入串口服务、故障归属和内存保护，实验结果要和当前实现区分开。
+测试镜像由自己构建并用已知应用组成。CRC 可以发现内容变化或读取错误，特权状态限制部分硬件操作，MPU 才为具体地址范围提供运行期的访问约束。三者负责不同阶段，合起来才能说明板子运行程序时有怎样的保障。仓库已接通串口服务、应用 MPU 和两类可恢复 Fault。第 2.6 节先验证纯退出，再验证写入，最后观察故障后是否继续执行下一项。
 
 ## 2.2 特权、异常与两条栈
 
@@ -66,7 +70,7 @@
 
 ### 2.2.2 Thread、Handler 与特权级
 
-学习 Cortex-M 时容易把“模式”和“特权”合成一个概念。模式回答正在执行哪类控制流。Thread mode 用于通常的程序执行，Handler mode 用于异常处理。特权回答能执行哪些受限操作。Thread mode 可以是特权或非特权，Handler mode 始终有特权。当前项目从复位后进入的内核普通代码属于特权 Thread mode，应用启动后进入非特权 Thread mode，两个 SVC 都会让 CPU 临时进入 Handler mode。
+学习 Cortex-M 时容易把“模式”和“特权”合成一个概念。模式回答正在执行哪类控制流。Thread mode 用于通常的程序执行，Handler mode 用于异常处理。特权回答能执行哪些受限操作。Thread mode 可以是特权或非特权，Handler mode 始终有特权。当前项目从复位后进入的内核普通代码属于特权 Thread mode，应用启动后进入非特权 Thread mode，无论是内核启动的 `svc #0`，还是应用发出的 `svc #1`（退出）与 `svc #2`（写入），都会让 CPU 临时进入 Handler mode。
 
 | 所处位置 | 执行模式 | 权限 | 当前栈 |
 | --- | --- | --- | --- |
@@ -268,7 +272,7 @@ fn panic(info: &PanicInfo) -> ! {
 
 ### 2.3.4 从 ELF 的程序头提取加载动作
 
-ELF 同时描述链接结果和运行所需数据。section 适合解释 `.text`、`.rodata`、`.bss` 及调试信息各自的归属，program header 则从装载器角度给出连续的拷贝与清零动作。一个 `PT_LOAD` 可以覆盖多个 section。主机打包器只借助 program header 取装载范围，原 ELF 中保留给调试器使用的符号表和调试 section 无需随应用一起写入 Flash。看一个新生成的应用 ELF 时，优先用 `readelf -W -h` 查看文件头和入口，用 `readelf -W -l` 查看装载程序头及 section 到 segment 的映射，再按需用 `readelf -W -S` 看 section 在哪一段。
+ELF 同时描述链接结果和运行所需数据。section 适合解释 `.text`、`.rodata`、`.bss` 及调试信息各自的归属，program header 则从装载器角度给出连续的拷贝与清零动作。一个 `PT_LOAD` 可以覆盖多个 section。主机打包器只借助 program header 取装载范围，原 ELF 中保留给调试器使用的符号表和调试 section 无需随应用一起写入 Flash。看一个新生成的应用 ELF 时，优先用 `llvm-readelf -W -h` 查看文件头和入口，用 `llvm-readelf -W -l` 查看装载程序头及 section 到 segment 的映射，再按需用 `llvm-readelf -W -S` 看 section 在哪一段。
 
 | ELF32 字段 | 所在位置 | 在项目中的用途 |
 | --- | --- | --- |
@@ -427,8 +431,8 @@ fn read_u32(bytes: &[u8], offset: usize) -> u32 {
 镜像中的 `u32` 一律用小端写入。镜像头固定 24 字节，应用表每项 28 字节，段表每项 20 字节。偏移量以字节计，表内字段的下列偏移相对于当行所属记录的起点。镜像的最外层布局可以画成四个连续区间。
 
 ```text
-0            24                  24 + 28 × A                payload_start       total_len
-|  镜像头     |  A 项应用记录       |  按应用排列的各段表          | 段初始化字节         |
+0           24               24 + 28*A           payload_start  total_len
+| Header    | App records    | Segment tables    | Payload      |
 ```
 
 | 所属记录 | 字段偏移 | 字段 | 含义 |
@@ -875,7 +879,11 @@ pub unsafe fn load(image: &mut Image<'_>, index: u32) -> Result<LoadedApp, Image
 ### 2.4.7 生命周期、运行顺序与上一个应用留下的指令
 
 ```rust
-pub(crate) unsafe fn run(    flash: &mut W25q64jv,
+/// # Safety
+/// Call in privileged Thread mode on MSP with SVC available.
+/// The image must contain trusted apps that use basic exception frames.
+pub(crate) unsafe fn run(
+    flash: &mut W25q64jv,
     console: &mut ConsoleDriver,
 ) -> Result<(), ImageError> {
     let mut image = Image::open(flash)?;
@@ -913,7 +921,7 @@ pub(crate) unsafe fn run(    flash: &mut W25q64jv,
 }
 ```
 
-`batch::run` 在启动时打开镜像，随后按 `0..app_count` 的顺序遍历。它在 `loader::load` 成功后把入口和栈顶交给 `trap::run_app`。当应用通过支持的退出协议交回控制权，Rust 调用产生一个退出码，批循环将当前结果追加到输出队列并发送并继续下一个应用。只要打开、验证或读段有错误，`?` 就退出批处理，`main` 负责报告 `KAPP error`。应用在执行中触发未处理的异常走的是另一条路径。`Batch complete` 只在循环顺利走完时出现，内核入口随后还执行用于演示的 `panic!("Done!")`。`batch::inspect` 可打印镜像条目并检查段。当前内核入口调用的是 `run`，所以普通启动日志不会自动列出整个目录。 [批处理模块](../kernel/src/batch.rs) · [内核入口](../kernel/src/main.rs)
+`batch::run` 在启动时打开镜像，随后按 `0..app_count` 的顺序遍历。它在 `loader::load` 成功后把入口和栈顶交给 `trap::run_app`。当应用通过支持的退出协议交回控制权，Rust 调用产生一个退出码，批循环将当前结果追加到输出队列，发送完再处理下一个应用。只要打开、验证或读段有错误，`?` 就退出批处理，`main` 负责报告 `KAPP error`。应用在执行中触发未处理的异常走的是另一条路径。`Batch complete` 只在循环顺利走完时出现，内核入口随后还执行用于演示的 `panic!("Done!")`。`batch::_inspect` 可打印镜像条目并检查段。当前内核入口调用的是 `run`，所以普通启动日志不会自动列出整个目录。 [批处理模块](../kernel/src/batch.rs) · [内核入口](../kernel/src/main.rs)
 
 rCore 第二章的应用构建链可以去掉 ELF 外层表示，把裸二进制经汇编 `.incbin` 纳入内核镜像。内核读取 `_num_app` 和应用边界表，求相邻两地址之差获得长度，再装入固定运行区域。`krunix` 也采用在构建脚本里生成 `link_app.S`、把镜像嵌入 `.rodata.apps` 的做法，现有 `load_app` 使用 `0x8040_0000` 和 128 KiB 的固定区，先清整区，再复制当前应用。这里应用目录在片外 NOR，长度直接存在 KAPP 段记录中，每段可有自己的目标地址，装载只清本应用中声明需要补零的尾部。三个系统都依靠同一个批处理条件。各个应用按共同的内存契约构建，由内核确定装入的内容，并安排各应用依次运行。
 
@@ -925,12 +933,12 @@ rCore 第二章的应用构建链可以去掉 ELF 外层表示，把裸二进制
 
 ```bash
 make pack-apps
-readelf -W -h target/thumbv7em-none-eabihf/debug/00hello
-readelf -W -l target/thumbv7em-none-eabihf/debug/00hello
+llvm-readelf -W -h target/thumbv7em-none-eabihf/debug/00hello
+llvm-readelf -W -l target/thumbv7em-none-eabihf/debug/00hello
 xxd -g 1 -l 24 output/apps.img
 ```
 
-`readelf` 的 `LOAD` 行给出 `Offset`、`VirtAddr`、`FileSiz` 和 `MemSiz`，在镜像里依次找到对应的 `payload_offset`、`dst_addr`、`file_len` 和 `mem_len`。第一个值要由 ELF 里的原位置换算为 KAPP 编码器重新安排的位置，其余三个值应与 ELF 匹配。一份 `00hello` 的调试构建确实可能只有一条 `LOAD`，它的 `FileSiz` 与 `MemSiz` 相同，表示该次构建没有产生要补零的段尾。若要实测补零的目录表示，可以另行编译一个确实读取或写入零初值静态区、并让该变量保留在最终 ELF 中的应用，检查 `readelf` 是否显示某段 `MemSiz > FileSiz`。构建选项会改变具体长度和输出中保留的 section，判断应直接读取本轮文件。
+`llvm-readelf` 的 `LOAD` 行给出 `Offset`、`VirtAddr`、`FileSiz` 和 `MemSiz`，在镜像里依次找到对应的 `payload_offset`、`dst_addr`、`file_len` 和 `mem_len`。第一个值要由 ELF 里的原位置换算为 KAPP 编码器重新安排的位置，其余三个值应与 ELF 匹配。一份 `00hello` 的调试构建确实可能只有一条 `LOAD`，它的 `FileSiz` 与 `MemSiz` 相同，表示该次构建没有产生要补零的段尾。若要实测补零的目录表示，可以另行编译一个确实读取或写入零初值静态区、并让该变量保留在最终 ELF 中的应用，检查 `llvm-readelf` 是否显示某段 `MemSiz > FileSiz`。构建选项会改变具体长度和输出中保留的 section，判断应直接读取本轮文件。
 
 下面的主机检查程序使用 Python 标准库，核对头并打印目录。它读取镜像中声明的范围后复算 CRC。对已经由设备读回、末尾含额外字节的文件也可用同样方法。`struct` 格式的 `<` 固定用小端顺序，`I` 读取 4 字节无符号整数。可以把路径换成本轮产物，在该输出里检查两个应用的索引顺序以及负载、目标区间的端点。
 
@@ -984,7 +992,7 @@ PY
 
 `svc #x` 是 Thumb 的一条 16 位指令，`x` 是编译时编码进指令的无符号八位立即数。指令半字的高八位固定为 `0xdf`，低八位保存 `x`，因此 `svc #0`、`svc #1`、`svc #2` 的半字分别是 `0xdf00`、`0xdf01`、`0xdf02`。遇到 `svc #1` 时，处理器请求的是异常号 11 的 SVCall，执行 `svc #2` 请求的也是同一个异常。立即数用于软件选择服务，和异常号属于两套编号。硬件也没有把立即数自动放进 `r0` 或另一个通用寄存器。内核可先拿到栈里的返回 PC，再回看前两字节，自己从指令中读出立即数。 [Arm Cortex-M7 通用指南的异常类型和 SVC 指令](https://documentation-service.arm.com/static/61efd8352dd99944d05142d1?token=)
 
-应用请求服务时，除了服务号还可能需要本次调用的数据。比如内核每次输出的字节串都可能不同。如果把地址或长度编码进指令，即使数值装得下，运行时还要为不同参数更改机器码。把服务号放立即数、数据放寄存器，就能为同一个服务生成固定入口，同时传递动态参数。当前 ABI 用 `r0` 放第一个参数、`r1` 放第二个参数。`exit(code)` 的 `r0` 是退出状态，`r1` 由用户封装设为零。`write(bytes)` 的 `r0` 是字节缓冲区首地址，`r1` 是长度。普通服务返回时，用户封装也从 `r0` 取得结果。这样安排借用了 Arm 常见的整数参数和返回值寄存器，SVC 本身负责异常入口，具体的参数约定仍由两侧代码共同定义。硬件可以把 `r2` 一并压栈，当前用户封装只传两个参数，内核汇编把自己的活 `r2` 当计算 PC 和读取指令半字的临时寄存器。将来若协议扩展到第三个参数，两侧须共同约定读取帧的 `r2` 槽。 [用户 ABI](../user/src/runtime/syscall.rs) · [AAPCS32](https://github.com/ARM-software/abi-aa/blob/main/aapcs32/aapcs32.rst)
+应用请求服务时，除了服务号还可能需要本次调用的数据。比如内核每次输出的字节串都可能不同。如果把地址或长度编码进指令，即使数值装得下，运行时还要为不同参数更改机器码。把服务号放立即数、数据放寄存器，就能为同一个服务生成固定入口，同时传递动态参数。当前 ABI 用 `r0` 放第一个参数、`r1` 放第二个参数。`exit(code)` 的 `r0` 是退出状态，`r1` 由用户封装设为零。`write(bytes)` 的 `r0` 是字节缓冲区首地址，`r1` 是长度。普通服务返回时，用户封装也从 `r0` 取得结果。这样安排借用了 Arm 常见的整数参数和返回值寄存器，SVC 本身负责异常入口，具体的参数约定仍由两侧代码共同定义。硬件可以把 `r2` 一并压栈，当前用户封装只传两个参数，共享入口用活 `r2` 传 IPSR，即 `dispatch_exception()` 的第三个参数。`PC - 2` 的半字读取发生在 Rust 的 `dispatch_app_svc()` 中。将来若协议扩展到第三个参数，两侧须共同约定读取帧的 `r2` 槽。 [用户 ABI](../user/src/runtime/syscall.rs) · [AAPCS32](https://github.com/ARM-software/abi-aa/blob/main/aapcs32/aapcs32.rst)
 
 处理器进入 SVC 时，先在被暂停一方正在使用的栈上保存基本帧，然后开始用 MSP 执行 Handler。应用在 PSP 上运行，所以应用的帧在 PSP，Handler 里的当前 `sp` 此时却是 MSP。在 Cortex-M7 的基本帧中，从栈顶的最低地址往高地址看，布局如下。 [Arm Cortex-M7 异常入口和栈帧格式](https://documentation-service.arm.com/static/61efd8352dd99944d05142d1?token=)
 
@@ -992,7 +1000,7 @@ PY
 | --- | --- | --- |
 | `0x00` | `r0` | 读初始帧指针或应用退出码，也可写入返回值 |
 | `0x04` | `r1` | 记录第二个用户参数，写服务实现可从这里读长度 |
-| `0x08` | `r2` | 记录异常前的 `r2`，Handlers 可独立使用活 `r2` |
+| `0x08` | `r2` | 保存异常前的 `r2`。共享入口用活 `r2` 传 IPSR |
 | `0x0c` | `r3` | 基本帧保存，被暂停一侧恢复时由硬件恢复 |
 | `0x10` | `r12` | 基本帧保存，允许处理代码使用此临时寄存器 |
 | `0x14` | `lr` | 保存异常前的普通 LR，退出 Handler 后可恢复函数返回链 |
@@ -1061,13 +1069,212 @@ pub(crate) unsafe fn run_app(entry: u32, stack_top: u32) -> i32 {
 
 假定镜像入口字段是 `0x2406_0001`，这个低位 1 是 Thumb 函数入口的标记。异常帧把它拆成两项，指令本身位于 `entry & !1 = 0x2406_0000`，`xPSR` 的第 24 位 `T` 设为 1。否则异常返回后的执行状态不符合 Cortex-M7 的 Thumb 要求。当前应用栈顶为 `0x2408_0000`，向低地址让出 `0x20` 字节，初始帧起点是 `0x2407_ffe0`。当 PSP 指向这份帧，硬件弹出全部八个字后，应用开始执行时的栈顶恰好回到 `0x2408_0000`，便可在它下方正常建立 `_start()` 的普通函数栈。初始 `lr = 0` 的含义是这条控制流没有可返回的普通调用者。`_start()` 的签名是 `-> !`，它调用 `main()` 时由正常函数调用机制设置返回地址，取得 `main()` 的结果后调用 `exit()`。因此零 LR 与 `main()` 能返回到 `_start()` 并不冲突。 [应用链接脚本](../user/link.x) · [用户态入口](../user/src/runtime.rs)
 
-帧里的 `r0` 到 `r3`、`r12` 设零，使首次启动的参数和暂存寄存器具有确定初值。此处把初始帧地址作为 `__kr_run_app` 的普通函数参数，C ABI 将它放入活 `r0`。两者处于不同时间和不同位置，`[0x2407_ffe0]` 存的是将来应用的初始 `r0 = 0`，此刻内核活 `r0 = 0x2407_ffe0`。等内核发出 `svc #0` 后，后一数值会被硬件存入内核帧的 `r0` 槽。这个区分也解释了为什么Rust 启动分支用内核帧的 `r0` 设置 PSP。 [Arm 过程调用约定](https://github.com/ARM-software/abi-aa/blob/main/aapcs32/aapcs32.rst)
+帧里的 `r0` 到 `r3`、`r12` 设零，使首次启动的参数和暂存寄存器具有确定初值。此处把初始帧地址作为 `__kr_run_app` 的普通函数参数，C ABI 将它放入活 `r0`。两者处于不同时间和不同位置，`[0x2407_ffe0]` 存的是将来应用的初始 `r0 = 0`，此刻内核活 `r0 = 0x2407_ffe0`。等内核发出 `svc #0` 后，后一数值会被硬件存入内核帧的 `r0` 槽。这个区分也解释了为什么 Rust 启动分支用内核帧的 `r0` 设置 PSP。 [Arm 过程调用约定](https://github.com/ARM-software/abi-aa/blob/main/aapcs32/aapcs32.rst)
 
-### 2.5.4 将汇编接到异常向量
+### 2.5.4 统一异常入口与 Rust 分发
 
-`SVCall` 是 `cortex-m-rt` 向量表的固定符号。链接脚本以 `PROVIDE(SVCall = DefaultHandler)` 提供缺省入口，内核通过 `global_asm!` 引入 `svc.s`，由汇编导出 `SVCall`。`UsageFault` 和 `MemoryManagement` 通过 `.thumb_set` 指向同一入口，由 IPSR 区分异常。内核 Flash 起点是 `0x0800_0000`，第 11 项位于向量表 `+0x2c`。检查链接结果时，可以把该位置的小端字与 ELF 中 `SVCall` 的地址对照，最低位是 Thumb 标记。 [异常入口源码](../kernel/src/trap/svc.s) · [cortex-m-rt 向量表声明](https://docs.rs/crate/cortex-m-rt/0.7.7/source/src/lib.rs)
+三个异常向量共用同一条汇编入口。`.thumb_set` 给 `UsageFault` 和 `MemoryManagement` 建立 `SVCall` 的 Thumb 别名。CPU 仍按各自的向量编号进入，因此可用 IPSR 区分 MemManage（4）、UsageFault（6）和 SVC（11）。本次离线构建中，三个向量都存 `0x0800_37d1`，真实指令地址是 `0x0800_37d0`。链接后请以本轮 ELF 为准。 [异常入口源码](../kernel/src/trap/svc.s)
 
-汇编入口在调用 Rust 之前直接取得硬件现场。它在压栈前把 MSP、原始 LR 里的 `EXC_RETURN` 和 IPSR 送进参数寄存器，再暂存 LR。调用 Rust 的 `bl` 会覆盖 LR，暂存时一起压入 `r3`，使栈仍符合 C ABI 的八字节对齐。Rust 读取异常帧并选择下一步。返回后入口先撤掉两个临时栈字，再切换上下文或按原令牌恢复应用。 [Rust 分发源码](../kernel/src/trap.rs)
+```asm
+.syntax unified
+.thumb
+.section .text.batch_trap,"ax",%progbits
+
+.p2align 2
+.global __kr_run_app
+.type __kr_run_app,%function
+.thumb_func
+__kr_run_app:
+    @ The C ABI carries the initial PSP and final exit code in r0.
+    dsb
+    svc     #0
+.global __kr_resume_kernel
+__kr_resume_kernel:
+    bx      lr
+.size __kr_run_app, . - __kr_run_app
+
+.p2align 2
+.global SVCall
+.type SVCall,%function
+.thumb_func
+SVCall:
+    @ Capture MSP before pushing. BL overwrites the EXC_RETURN in LR.
+    mrs     r0, MSP
+    mov     r1, lr
+    mrs     r2, IPSR
+    push    {{r3, lr}}
+    bl      {dispatch}
+    ldmia   sp!, {{r3, lr}}
+
+    cmp     r0, #{resume}
+    beq     .Lexception_return
+    cmp     r0, #{start}
+    beq     .Lstart_app
+    cmp     r0, #{finish}
+    beq     .Lfinish_app
+    b       {default_handler}
+
+.Lstart_app:
+    @ Save r4-r11, which the basic hardware frame leaves live. r3 pads
+    @ the software save area to 40 bytes and keeps MSP 8-byte aligned.
+    stmdb   sp!, {{r3-r11, lr}}
+    movs    r0, #0
+    mov     r4, r0
+    mov     r5, r0
+    mov     r6, r0
+    mov     r7, r0
+    mov     r8, r0
+    mov     r9, r0
+    mov     r10, r0
+    mov     r11, r0
+    movs    r0, #1
+    msr     CONTROL, r0
+    isb
+    mvn.w   lr, #{psp_basic_inverted}
+    bx      lr
+
+.Lfinish_app:
+    @ The Rust dispatcher has already set r0 in the kernel hardware frame.
+    ldmia   sp!, {{r3-r11, lr}}
+    movs    r0, #0
+    msr     CONTROL, r0
+    isb
+.Lexception_return:
+    bx      lr
+.size SVCall, . - SVCall
+
+@ All three vectors enter the same code. IPSR distinguishes their causes.
+.global UsageFault
+.thumb_set UsageFault, SVCall
+.global MemoryManagement
+.thumb_set MemoryManagement, SVCall
+```
+
+入口必须在 `push` 前读取 MSP，才能把正确的帧位置交给 Rust。随后把异常返回令牌放入 `r1`，异常号放入 `r2`。临时压入的 `{r3, lr}` 占 8 字节，在保持 MSP 对齐的同时保存会被 `bl` 覆盖的 LR。Rust 返回后先撤销临时保存区，再执行切换动作。
+
+这里 `global_asm!` 使用命名操作数，把函数符号和枚举值交给汇编。源文件里的 `{{r3, lr}}` 用双花括号转义实际的寄存器列表。`__kr_resume_kernel` 是 `svc #0` 下一条指令的标签，Rust 取它的原始地址与内核帧的 PC 比较。
+
+```rust
+#[repr(u32)]
+enum ExceptionAction {
+    ResumeApp,
+    StartApp,
+    FinishApp,
+    DefaultHandler,
+}
+
+unsafe extern "C" {
+    fn __kr_run_app(frame: *mut BasicExceptionFrame) -> i32;
+    static __kr_resume_kernel: u8;
+    fn DefaultHandler();
+}
+
+global_asm!(
+    include_str!("trap/svc.s"),
+    dispatch = sym dispatch_exception,
+    resume = const ExceptionAction::ResumeApp as u32,
+    start = const ExceptionAction::StartApp as u32,
+    finish = const ExceptionAction::FinishApp as u32,
+    psp_basic_inverted = const !THREAD_PSP_BASIC,
+    default_handler = sym DefaultHandler,
+);
+```
+
+| Rust 返回的动作 | 汇编怎样处理 | 接下来执行在哪里 |
+| --- | --- | --- |
+| `ResumeApp = 0` | 保留此次 `EXC_RETURN`，直接异常返回 | 刚发起写入的应用 |
+| `StartApp = 1` | 另存内核现场，降权并从已准备好的 PSP 异常返回 | 应用的 `_start` |
+| `FinishApp = 2` | 弹出持久保存区，恢复内核权限并异常返回 | `__kr_resume_kernel`，再返回批处理 |
+| `DefaultHandler = 3` | 临时保存区已撤掉，保留入口令牌并分支到默认处理 | 默认异常处理路径 |
+
+**同一个活 `r0` 有三种用途。** 进入 Rust 前是 MSP 地址，Rust 返回后是 `ExceptionAction`，最后硬件从选中的帧弹栈，才恢复应用或内核所见的结果。`sys_write` 返回 14 时，Rust 先把 14 写到应用帧，再让分发器在活 `r0` 中返回 0（`ResumeApp`）。最终应用读到的是 14。故障恢复同理，返回动作是 2（`FinishApp`），写入内核帧的占位结果是 0，故障状态另从 `take_app_fault()` 取得。
+
+```rust
+fn app_frame(stack_floor: u32) -> Option<*mut BasicExceptionFrame> {
+    let address = psp::read();
+    let last_frame_start = APP_STACK_TOP - size_of::<BasicExceptionFrame>() as u32;
+    (address & 7 == 0 && (stack_floor..=last_frame_start).contains(&address))
+        .then_some(address as *mut BasicExceptionFrame)
+}
+
+// Called only from the exception entry with MSP captured before its temporary push.
+unsafe extern "C" fn dispatch_exception(
+    msp: *mut u8,
+    exc_return: u32,
+    exception: u32,
+) -> ExceptionAction {
+    let app_active = APP_ACTIVE.load(Ordering::Acquire);
+    if exception == SVC_EXCEPTION {
+        if app_active && exc_return == THREAD_MSP_BASIC {
+            let frame = msp.cast::<BasicExceptionFrame>();
+            let pc = unsafe { ptr::addr_of!((*frame).pc).read_volatile() };
+            if pc == (&raw const __kr_resume_kernel) as u32 {
+                let initial_psp = unsafe { ptr::addr_of!((*frame).r0).read_volatile() };
+                // Handler mode is still using MSP, so PSP can be prepared in Rust.
+                unsafe { psp::write(initial_psp) };
+                return ExceptionAction::StartApp;
+            }
+        }
+
+        if app_active
+            && exc_return == THREAD_PSP_BASIC
+            && let Some(frame) = app_frame(APP_START)
+        {
+            return unsafe { dispatch_app_svc(msp, frame) };
+        }
+        asm::udf();
+    }
+
+    if app_active
+        && exc_return == THREAD_PSP_BASIC
+        && let Some(frame) = app_frame(APP_END)
+        && unsafe { handle_app_fault(frame, exception) }
+    {
+        return unsafe { finish_app(msp, 0) };
+    }
+    ExceptionAction::DefaultHandler
+}
+```
+
+`APP_ACTIVE` 在尝试启动前置真，内核恢复后置假。来自 MSP 的启动 SVC 还要匹配固定续执行 PC。来自应用的 SVC 必须有完整的基本 PSP 帧，允许范围的下界是 `APP_START`。Fault 恢复用同一验证函数，采用更严格的下界 `APP_END`，即专门保留的应用栈底。两条路径均校验八字节对齐和帧末端。这个下界差异很实在：如果 PSP 越过 4 KiB 专用栈区进入代码或数据区，SVC 的数值检查仍可能通过并写回该帧，而 Fault 恢复会拒绝该帧。将 SVC 也收紧到 `APP_END` 是可单独评估的改动。 [应用链接布局](../user/link.x#L6-L7)来源错误或编码未知的 SVC 走 `asm::udf()`，其他未被接收的 Fault 返回 `DefaultHandler`。当前初始化启用 MemManage 与 UsageFault，未调整系统异常优先级。若系统保持默认同优先级，SVC Handler 内的未定义指令无法由 UsageFault 抢占处理，会升级为 HardFault。此时检查 `HFSR.FORCED`，并结合 CFSR 的 `UNDEFINSTR` 查因。 [Arm 故障升级](https://developer.arm.com/community/arm-community-blogs/b/embedded-and-microcontrollers-blog/posts/debugging-embedded-systems-part-2-fault-handling-and-diagnosis)
+
+### 2.5.4.1 从 PSP 参数到内核保存帧
+
+```rust
+unsafe fn dispatch_app_svc(msp: *mut u8, frame: *mut BasicExceptionFrame) -> ExceptionAction {
+    // The hardware-stacked PC points after the 16-bit Thumb SVC instruction.
+    let pc = unsafe { ptr::addr_of!((*frame).pc).read_volatile() };
+    if pc & 1 != 0 || !(APP_START + 2..=APP_STACK_TOP).contains(&pc) {
+        asm::udf();
+    }
+    let instruction = unsafe { ((pc - 2) as *const u16).read_volatile() };
+    let arg0 = unsafe { ptr::addr_of!((*frame).r0).read_volatile() };
+    match instruction {
+        SVC_EXIT => unsafe { finish_app(msp, arg0) },
+        SVC_WRITE => {
+            let len = unsafe { ptr::addr_of!((*frame).r1).read_volatile() };
+            let result = sys_write(arg0, len);
+            unsafe { ptr::addr_of_mut!((*frame).r0).write_volatile(result as u32) };
+            ExceptionAction::ResumeApp
+        }
+        _ => asm::udf(),
+    }
+}
+
+unsafe fn finish_app(msp: *mut u8, code: u32) -> ExceptionAction {
+    // The suspended kernel's hardware frame follows the entry's software save area.
+    // Write r0 there so hardware unstacking delivers the code to __kr_run_app.
+    let kernel_frame = msp
+        .wrapping_add(KERNEL_SAVE_BYTES)
+        .cast::<BasicExceptionFrame>();
+    unsafe { ptr::addr_of_mut!((*kernel_frame).r0).write_volatile(code) };
+    ExceptionAction::FinishApp
+}
+```
+
+读取 SVC 之前先检查 PC 的半字对齐、保证 `PC - 2` 落在应用 SRAM。这个范围是整个应用槽，包含栈区，不能据此认为 PC 已经匹配到某个 ELF 可执行段。分派按完整半字区分 `0xdf01` 与 `0xdf02`。写入把结果写回 PSP 帧，退出把结果写回 MSP 上的内核帧。
+
+`finish_app()` 接收的是异常入口在临时压栈前捕获的 MSP。应用已经运行时，该值指向 `r3–r11` 与内核 `EXC_RETURN` 的持久保存区。向上加 40 字节才能找到内核硬件帧。若误加临时 `push` 的 8 字节，就会改写保存区中的内核寄存器。即使仅修改活 `r0`，异常返回时也会被硬件帧中的旧值覆盖，因此这里明确写硬件帧的 `r0` 槽。
 
 ### 2.5.5 从内核 SVC 返回到应用 `_start()`
 
@@ -1129,18 +1336,18 @@ Rust 的 `finish_app` 用入口捕获的 MSP 加 40 字节定位内核硬件帧�
 
 ### 2.5.7 用具体地址手算一次 `exit(42)`
 
-这次手算采用一组示例内核代码地址。为便于独立推演，假设内核进入 `__kr_run_app` 时 `MSP = 0x2405_f900`，函数调用的普通 `lr = 0x0800_3a11`。应用入口字段和栈顶沿用 `0x2406_0001` 与 `0x2408_0000`。应用里的 SVC 指令位置和触发时的 PSP 也是假设值，用来展示栈在经过 `_start()` 和其他函数调用后如何变化。取两次异常前的 SP 都已八字节对齐，每份基本帧占 `0x20` 字节。
+本例中内核的 `svc #0` 位于 `0x0800_37cc`，续执行点位于 `0x0800_37ce`。应用的 `svc #1` 假设位于 `0x2406_0150`。为便于独立推演，假设内核进入 `__kr_run_app` 时 `MSP = 0x2405_f900`，函数调用的普通 `lr = 0x0800_3a11`。应用入口字段和栈顶沿用 `0x2406_0001` 与 `0x2408_0000`。应用里的 SVC 指令位置和触发时的 PSP 也是假设值，用来展示栈在经过 `_start()` 和其他函数调用后如何变化。取两次异常前的 SP 都已八字节对齐，每份基本帧占 `0x20` 字节。
 
 | 检查点 | MSP | PSP | 寄存器或内存中关键的值 |
 | --- | --- | --- | --- |
-| 内核执行地址 `0x0800_37cc` 的 `svc #0` 前 | `0x2405_f900` | 无需使用 | 活 `r0 = 0x2407_ffe0`，活 `lr = 0x0800_3a11` |
+| 内核启动前 | `0x2405_f900` | 无需使用 | 活 `r0 = 0x2407_ffe0`，活 `lr = 0x0800_3a11` |
 | 第一次进入 `SVCall` | `0x2405_f8e0` | 尚未设置应用帧 | 活 `lr = 0xffff_fff9`，`[MSP + 0x18] = 0x0800_37ce` |
 | 保存软件区，准备第一次异常返回 | `0x2405_f8b8` | `0x2407_ffe0` | `[MSP + 0x24] = 0xffff_fff9`，活 `lr` 改为 `0xffff_fffd` |
 | 应用入口开始执行 | `0x2405_f8b8` | `0x2408_0000` | `pc = 0x2406_0000`，活 `r0 = 0`，`CONTROL & 3 = 3` |
-| 应用执行地址 `0x2406_0150` 的 `svc #1` 前 | `0x2405_f8b8` | `0x2407_ffd0` | 活 `r0 = 0x0000_002a`，`r1 = 0` |
+| 应用退出前 | `0x2405_f8b8` | `0x2407_ffd0` | 活 `r0 = 0x0000_002a`，`r1 = 0` |
 | 第二次进入 `SVCall` | `0x2405_f8b8` | `0x2407_ffb0` | 活 `lr = 0xffff_fffd`，`[PSP + 0x18] = 0x2406_0152`，`[PSP] = 0x0000_002a` |
 | 写回退出码并出栈软件区 | `0x2405_f8e0` | `0x2407_ffb0` | 活 `lr = 0xffff_fff9`，`[MSP] = 0x0000_002a` |
-| 回到 `__kr_resume_kernel` | `0x2405_f900` | `0x2407_ffb0`，当前 Thread 使用 MSP | `pc = 0x0800_37ce`，活 `r0 = 0x0000_002a`，活 `lr = 0x0800_3a11` |
+| 回到内核续执行点 | `0x2405_f900` | `0x2407_ffb0`，当前 Thread 使用 MSP | `pc = 0x0800_37ce`，活 `r0 = 0x0000_002a`，活 `lr = 0x0800_3a11` |
 
 第一次进 Handler 时，内核帧的普通 LR 和 PC 位于 `0x2405_f8f4` 和 `0x2405_f8f8`。在软件区压栈之后，`0x2405_f8dc` 存的是另外一个 LR，即 `EXC_RETURN`。它紧挨着更高一字 `0x2405_f8e0`，那是内核硬件帧的首字。把两个地址及内容并列查看，就能预测 `ldmia` 后的 MSP 会落在哪里，也能判断何时应从活 LR 读返回令牌、何时应从硬件帧中找普通返回地址。
 
@@ -1271,6 +1478,40 @@ MPU 的应用区是 `[0x24060000, 0x24080000)`，大小 128 KiB，起点按区�
 
 `MemoryManagement` 和 `UsageFault` 进入共享汇编。入口保存返回令牌，把初始 MSP、`EXC_RETURN` 和 IPSR 交给 Rust。Rust 确认应用活跃且异常来自基本 PSP 帧，再检查 PSP 对齐以及帧是否完整落在保留的应用栈内。符合这些条件后才检查故障原因并读取故障 PC。 [汇编入口](../kernel/src/trap/svc.s) · [故障处理](../kernel/src/trap.rs)
 
+```rust
+// The caller must validate the basic PSP frame before invoking this handler.
+unsafe fn handle_app_fault(frame: *const BasicExceptionFrame, exception: u32) -> bool {
+    const UNDEFINSTR: u32 = 1 << 16;
+    const DACCVIOL: u32 = 1 << 1;
+    const MMARVALID: u32 = 1 << 7;
+
+    let scb = unsafe { &*SCB::PTR };
+    let cfsr = scb.cfsr.read();
+    let recoverable = match exception {
+        6 => cfsr == UNDEFINSTR,
+        4 => (cfsr & !MMARVALID) == DACCVIOL,
+        _ => false,
+    };
+    if !recoverable {
+        return false;
+    }
+
+    let pc = unsafe { ptr::addr_of!((*frame).pc).read_volatile() };
+    FAULT_PC.store(pc, Ordering::Relaxed);
+    FAULT_CFSR.store(cfsr, Ordering::Release);
+
+    // CFSR is write-one-to-clear. Do not leave these flags for the next app.
+    unsafe { scb.cfsr.write(cfsr) };
+    asm::dsb();
+    true
+}
+
+pub(crate) fn take_app_fault() -> Option<(u32, u32)> {
+    let cfsr = FAULT_CFSR.swap(0, Ordering::AcqRel);
+    (cfsr != 0).then(|| (FAULT_PC.load(Ordering::Relaxed), cfsr))
+}
+```
+
 Rust 故障处理只接受两种 CFSR 状态。MemManage（异常 4）忽略 `MMARVALID` 后必须恰好是 `DACCVIOL`，因为前者只标记故障地址有效。UsageFault（异常 6）必须恰好是 `UNDEFINSTR`。混合原因、栈入栈失败、HardFault 以及无法归属应用的异常，都不进入恢复路径。未知 SVC 在 Handler 内执行 `udf`，也不等同于应用 Thread 自己执行未定义指令。
 
 接受后，Rust 保存故障 PC 和原始 CFSR，以写一清零的方式清除标志。Rust 经 `finish_app` 把 0 写入内核帧，汇编复用正常退出时恢复 MSP 的代码。它丢弃应用现场，应用不会重试故障指令。回到 Rust 后，`APP_ACTIVE` 关闭，批处理以 `take_app_fault()` 取走本轮故障记录。这个机制让占位返回值 0 与正常退出 0 可区分，也防止下一轮误读上一轮故障。当前日志会把 `DACCVIOL` 映射为 `MPU denied data access`、把 `UNDEFINSTR` 映射为 `undefined instruction`。 [初始化与故障判断](../kernel/src/trap.rs) · [异常入口](../kernel/src/trap/svc.s) · [日志分派](../kernel/src/batch.rs)
@@ -1344,13 +1585,13 @@ make PROFILE=debug pack-apps APPS='02exit7 00exit42' \
 ```bash
 llvm-readelf -hW -lW "$build_dir/00exit42"
 llvm-readelf -hW -lW "$build_dir/02exit7"
-llvm-readelf -sW "$build_dir/kr-stm-os" | rg 'SVCall|__kr_run_app'
+llvm-readelf -sW "$build_dir/kr-stm-os" | rg 'SVCall|UsageFault|MemoryManagement|__kr_run_app|__kr_resume_kernel'
 llvm-readelf -x .vector_table "$build_dir/kr-stm-os"
 llvm-objdump -d "$build_dir/00exit42" > "$lab_dir/exit42.dis"
 llvm-objdump -d "$build_dir/02exit7" > "$lab_dir/exit7.dis"
 ```
 
-内核 ELF 的两个函数符号各有用途。`__kr_run_app` 是内核主动发起启动 SVC 的位置，`SVCall` 是处理器根据向量表取得的入口。在 `.vector_table` 中找向量编号 11，也就是从表基址起算的 `11 × 4 = 0x2c` 处。按小端字解读该位置的四个字节，与 `SVCall` 入口核对，保留向量里的 Thumb 标记位。工程当前把向量表链接到片内 Flash 的 `0x08000000`。如果板上调试时符号存在而断点没有命中，还需读取实际 `VTOR` 和实际第 11 项，因为符号表只能反映手头这个 ELF。 [内核内存布局](../kernel/memory.x) · [向量入口](../kernel/src/trap/svc.s)
+内核 ELF 的入口和恢复标签各有用途。`SVCall`、`UsageFault` 和 `MemoryManagement` 是同一地址的别名，反汇编器可能在共享入口显示 `<UsageFault>`。判断本次异常要查看 IPSR（4、6 或 11）。`__kr_run_app` 是内核主动发起启动 SVC 的位置，`SVCall` 是处理器根据向量表取得的入口。在 `.vector_table` 中找向量编号 11，也就是从表基址起算的 `11 × 4 = 0x2c` 处。按小端字解读该位置的四个字节，与 `SVCall` 入口核对，保留向量里的 Thumb 标记位。工程当前把向量表链接到片内 Flash 的 `0x08000000`。如果板上调试时符号存在而断点没有命中，还需读取实际 `VTOR` 和实际第 11 项，因为符号表只能反映手头这个 ELF。 [内核内存布局](../kernel/memory.x) · [向量入口](../kernel/src/trap/svc.s)
 
 用下面的只读检查独立验证三份产物。脚本假定输入是刚打包的 Cortex-M7 实验文件，此处以 `assert` 报告不匹配，使用普通 `python3` 运行。程序头含 `p_vaddr`、`p_paddr` 两个地址，脚本选 `p_vaddr`，与打包器计算 SRAM 目的地址的规则一致。它还逐字节核对 KAPP payload 与原 ELF 的文件数据。目录里的应用名和入口能够正确，段数据却依然可能与预期文件不符，因此这些检查需要同时覆盖。 [KAPP 编码器](../tools/pack/src/image.rs) · [内核镜像校验](../kernel/src/batch/image.rs)
 
@@ -1418,7 +1659,7 @@ PY
 
 外部 Flash loader 需要与板卡的管脚映射和 NOR 型号匹配。仓库默认使用 DevEBox 的 `STM32H743VI_W25Q64.stldr`。已有该文件时 `make qspi-loader` 会校验摘要，缺少时会联网下载。离线实验应提前准备好 loader；自定义板卡可通过 `QSPI_LOADER` 指定已确认匹配的文件。CubeProgrammer CLI 若采用原始名称，给硬件相关命令传入 `PROGRAMMER=STM32_Programmer_CLI`。烧录和调试共享同一个探针，先关闭已连接的调试会话再运行 CubeProgrammer。不要依靠两个程序同时占用探针来维持断点。 [烧录规则](../Makefile) · [仓库烧录说明](../README.md#构建与烧录)
 
-确认三份镜像覆盖到的整个扇区可用于实验。写入的起始地址固定 `0x90000000`，这是烧录工具对应 NOR 偏移零的地址，也是当前内核读头的位置。NOR 按 4096 字节扇区擦除，镜像结尾即使落在扇区中间，同一扇区其余数据也可能受影响。若板上已经有需保留的数据，事先读出并保存这些完整扇区。以下代码在同一个 Bash 会话中使用上文的 `$lab_dir`；`make qspi-read` 只读，备份命令可用于已有数据的板卡。`backup` 目标文件应另选一个尚未使用的名字，便于之后确认原始内容。
+确认三份镜像覆盖到的整个扇区可用于实验。写入的起始地址固定 `0x90000000`，这是烧录工具对应 NOR 偏移零的地址，也是当前内核读头的位置。NOR 按 4096 字节扇区擦除，镜像结尾即使落在扇区中间，同一扇区其余数据也可能受影响。若板上已经有需保留的数据，事先读出并保存这些完整扇区。以下代码在同一个 Bash 会话中使用上文的 `$lab_dir`；`make qspi-read` 只读，备份命令可用于已有数据的板卡。`QSPI_OUTPUT` 指定的备份文件应使用未占用的路径，例如 `qspi-before-ch2.bin`，便于之后确认原始内容。
 
 ```bash
 max_size=0
@@ -1461,13 +1702,13 @@ Panicked at kernel/src/main.rs:<行号> Done!
 
 先用串口完成单应用的一轮连续运行，再让调试器接管。连续运行所得日志回答实验整体是否完成，断点回答控制权在哪里交接。VS Code 的 `Debug STM32H743VGT6` 配置使用 probe-rs，默认会构建并烧录片内内核，配置中的 `haltAfterReset` 为 `false`。若想从复位保持暂停，需要在有相应支持的调试设置中选择停在复位，或连上后复位并暂停。调试配置的烧录对象是内核 ELF，QSPI 应用仍由前面命令写入。使用 GDB 时先通过支持目标板的 SWD GDB server 建立连接，并加载这轮内核 ELF 的符号。下面的 GDB 表达式依赖后端公开 `msp`、`psp`、`control` 等系统寄存器，未公开时用调试器提供的核心寄存器视图；只有通用 `sp` 时，应明确它在当前执行模式下看到的是哪条栈。 [调试配置](../.vscode/launch.json) · [断点观察指南](svc-app-start-exit.md#6-在调试器里逐站验证)
 
-先对 `__kr_run_app` 和 `SVCall` 做反汇编，找出使用 `0xffff_fffd` 返回的 `bx lr`、内核 `svc #0` 后面的恢复点。地址随编译而变化，从正在调试的 ELF 读取。应用入口则由链接脚本固定为 `0x24060000`。应用指令到运行时才写入 RAM，所以在尚未装载时要用硬件断点，避免软件断点写入 RAM 后被装载覆盖。可以从 `hbreak __kr_run_app` 开始，命中后删掉这个断点，再设 `hbreak SVCall` 和需要的地址断点。目标可用的硬件断点有限，逐站替换即可。
+对共享入口做反汇编，定位以 `0xffff_fffd` 返回的 `bx lr`。内核恢复点已导出为 `__kr_resume_kernel`，可直接按地址断下。地址随编译而变化，从正在调试的 ELF 读取。应用入口则由链接脚本固定为 `0x24060000`。应用指令到运行时才写入 RAM，所以在尚未装载时要用硬件断点，避免软件断点写入 RAM 后被装载覆盖。可以从 `hbreak __kr_run_app` 开始，命中后删掉这个断点，再设 `hbreak SVCall` 和需要的地址断点。目标可用的硬件断点有限，逐站替换即可。
 
 ```gdb
 info registers pc sp lr
 info registers msp psp control
-disassemble __kr_run_app
 disassemble SVCall
+hbreak *&__kr_resume_kernel
 hbreak SVCall
 hbreak *0x24060000
 ```
@@ -1478,12 +1719,12 @@ hbreak *0x24060000
 | --- | --- | --- |
 | `__kr_run_app` 入门，内核还未执行启动 SVC | `r0` 指向 `0x2407ffe0`；读取 `0x24060000` 起的指令半字，与本轮应用 ELF 的 `_start` 对照 | 检查应用确实已被加载，初始帧也已写好；这里的相同地址还可以用于比较第二轮应用 |
 | 第一次进入 `SVCall` 的首条指令 | `lr = 0xfffffff9`，`x/8wx $msp` 的首字为应用初始帧指针，第七字为内核 `svc #0` 后一条指令地址 | 识别由内核线程触发的基本帧，并找到将来应恢复的准确位置 |
-| 启动分支的 `bx lr` 执行前 | `lr = 0xfffffffd`，`psp = 0x2407ffe0`，第七字 `0x24060000`、第八字 `0x01000000` | 对比异常返回值指定的栈与栈内将被使用的 PC、Thumb 状态 |
+| 以 `0xffff_fffd` 返回的 `bx lr` 前 | `lr = 0xfffffffd`，`psp = 0x2407ffe0`，第七字 `0x24060000`、第八字 `0x01000000` | 对比异常返回值指定的栈与栈内将被使用的 PC、Thumb 状态 |
 | 应用入口的首条指令执行前 | `pc = 0x24060000`，`psp = 0x24080000`，`control & 3 = 3` | CPU 已弹出初始帧并进入非特权 Thread；入口代码开始后常会建立普通调用栈，PSP 随即变化 |
 | 第二次进入 `SVCall` 的首条指令 | `lr = 0xfffffffd`，`x/8wx $psp` 首字为 `0x2a`，从帧 PC 减 2处读取半字得到 `0xdf01` | 退出码保存在应用的基本异常帧；指令编码确认这一回是 `svc #1` |
-| 内核 `svc #0` 的下一条指令执行前 | `r0 = 42`，`control & 3 = 0`，当前线程回到 MSP | 对照第一次进门时的内核续执行 PC，证明退出码和内核的控制流同时得到恢复 |
+| `__kr_resume_kernel` 处 | `r0 = 42`，`control & 3 = 0`，当前线程回到 MSP | 对照第一次进门时的内核续执行 PC，证明退出码和内核的控制流同时得到恢复 |
 
-在第一次进门时，可先保存所见的 MSP 地址作为参照。软件再把十个字压到同一条栈上，MSP 减少 40 字节。进行第二次 SVC 时，硬件向 PSP 压入应用现场，留下 MSP 上那十个字。退出分支先从 MSP 恢复软件保存区，再将退出码写到内核基本帧的首字。此时 MSP 应再次指向最初那份硬件帧。若对单步现象有疑问，用新一次复位重跑并检查两个时刻的 MSP，比停住后往栈上改值更容易保留证据。
+在第一次进门时，可先保存所见的 MSP 地址作为参照。软件再把十个字压到同一条栈上，MSP 减少 40 字节。进行第二次 SVC 时，硬件向 PSP 压入应用现场，留下 MSP 上那十个字。Rust 先把退出码写入内核基本帧首字，汇编随后从 MSP 恢复软件保存区。此时 MSP 应再次指向最初那份硬件帧。若对单步现象有疑问，用新一次复位重跑并检查两个时刻的 MSP，比停住后往栈上改值更容易保留证据。
 
 下面的命令适合在第二次命中 `SVCall` 的第一条指令处使用。栈里的第七字是被打断上下文的 PC 槽，Thumb `svc` 本身只有两个字节，帧里保存的是往后继续的位置，所以需要减二才能读到该指令。这里不对调试器面板上同时出现的两个 LR 作同一解释。核心寄存器 `lr` 是异常入口的返回令牌，帧里第六字是被打断代码保存下来的普通 LR。
 
@@ -1545,7 +1786,7 @@ make pack-apps APPS=00hello QSPI_IMAGE=output/ch2/hello.img
 make qspi-write QSPI_IMAGE=output/ch2/hello.img
 ```
 
-复位后预期看到如下日志。 `sys_write` 的长度参数是 14，包括 `Hello World!` 的 12 字节和 CRLF。写入分支返回后应用继续运行，内核要等退出才轮询发送这些字节。
+复位后预期看到如下日志。 `sys_write` 的长度参数是 14，包括 `Hello World!` 的 12 字节和 CRLF。分发返回 `ResumeApp` 后，应用从 SVC 的下一条指令继续运行，应用结束后，批处理将结果日志追加到队列，再统一轮询发送。
 
 ```text
 kr-stm-os booted
@@ -1568,7 +1809,7 @@ Batch complete
 | `InvalidApp`、`InvalidSegment` 或 `InvalidEntry` | 用错误携带的索引找表项，检查名称、段表、源和目的范围、段重叠与入口标记。CRC 正确仍可能遇到语义错误，还需区分整份镜像已打开与某项已经逐段校验 |
 | 启动 SVC 发出却没有命中 `SVCall` | 核对正在运行的固件和断点符号是否来自同一 ELF；读当前 `VTOR` 和向量 11；再查异常优先级或屏蔽状态以及是否先进入 Fault |
 | 首次异常返回后立刻 Fault | 关注 `EXC_RETURN`、PSP 对齐、初始 PC 及 `xPSR.T`。若确认帧已正确弹出再查入口处装载字节是否和 ELF 一致 |
-| 从应用进 `SVCall` 后跳到 `udf #0` | 读取入口 LR 判定帧类型，基本 PSP 帧下再读 `PC-2` 指令。基本 PSP 帧中的 `0xdf02` 应走写入分支，未知编号或扩展帧走未支持路径 |
+| SVC 的 Rust 分发执行 `asm::udf()` | 先看 IPSR、入口 LR 和 PSP 校验，再核对 `PC - 2` 的半字。合法的 `0xdf02` 返回 `ResumeApp`。默认优先级下，SVC 内触发的 UsageFault 会升级为 HardFault，可检查 `HFSR.FORCED` |
 | 第一项退出正确，第二项重复第一项或挂住 | 在第二次加载后比较真正存在差异的应用代码字节，核对表项和段偏移；若内核未进入第二次装载，检查恢复后的 PC、MSP 以及串口发送是否真正完成 |
 
 如果出现 Fault，在已连接的调试器上记录 `HFSR`（`0xe000ed2c`）及 `CFSR`（`0xe000ed28`），注意故障状态位可能粘滞，独立实验用复位建立干净起点。有的后端支持 Fault vector catch，也可以在当前 ELF 里存在的 `HardFault` 或 `DefaultHandler` 符号上设置断点。`HFSR.FORCED` 表示故障升级时，继续读 `CFSR` 找根因。只有在 `BFARVALID` 或 `MMARVALID` 置位时，分别使用 `BFAR` 或 `MMFAR` 中的地址。若故障发生在 SVC Handler 中执行 `udf`，Fault 这一次的帧和应用进入 SVC 时保存的 PSP 帧是两个层次。开头的寄存器快照和异常返回值有助于避免把 Handler 自己的故障 PC 当成用户入口。 [应用启动与退出指南](svc-app-start-exit.md#6-在调试器里逐站验证) · [Arm Cortex-M7 异常模型](https://support.arm.com/documentation/dui0646/a/The-Cortex-M7-Processor/Exception-model/Exception-entry-and-return)
@@ -1586,7 +1827,33 @@ make qspi-write QSPI_IMAGE=output/ch2/fault-then-hello.img
 make flash-kernel
 ```
 
-`01store_fault` 先打印一条测试说明，再用内联汇编 `strb` 向 `0x00010000` 写一个字节。它位于应用 MPU 区之外。预计从 `MemoryManagement` 经回调终止程序，然后继续装载 `00hello`。`57` 表示测试写入意外成功并走到正常返回，用来与故障结果区分。
+以下是故障实验的应用源码。它先打印测试说明，再用内联汇编 `strb` 向 `0x00010000` 写一个字节。
+
+```rust
+#![no_std]
+#![no_main]
+
+use user_lib::println;
+
+#[unsafe(no_mangle)]
+fn main() -> i32 {
+    // This address is outside the app's MPU region and past the ITCM range.
+    const FORBIDDEN_ADDRESS: u32 = 0x0001_0000;
+    println!("Testing an MPU-protected write to {FORBIDDEN_ADDRESS:#010x}");
+    unsafe {
+        core::arch::asm!(
+            "strb {value}, [{address}]",
+            address = in(reg) FORBIDDEN_ADDRESS,
+            value = in(reg) 0u32,
+            options(nostack, preserves_flags),
+        );
+    }
+    // A normal exit here means the store unexpectedly succeeded.
+    57
+}
+```
+
+该地址位于应用 MPU 区之外。预计从 `MemoryManagement` 进入共享汇编，随后由 `dispatch_exception()` 调用 `handle_app_fault()` 记录结果并结束当前应用，批处理再装载 `00hello`。`57` 表示测试写入意外成功并走到正常返回，用来与故障结果区分。
 
 ```text
 kr-stm-os booted
@@ -1597,7 +1864,15 @@ app[1] exited: 47
 Batch complete
 ```
 
-若有断点，核对 `MemoryManagement` 入口的 `LR=0xffff_fffd`、`IPSR=4` 和 PSP 基本帧范围，在 Rust 回调清除 CFSR 之前检查 `DACCVIOL`。保存的 PC 应指向 `01store_fault` 的 `strb`，可用该应用的 ELF 反汇编核对。随后观察批处理先记录故障，再装载下一项。上面的日志和寄存器值是验收预期。 [故障测试应用](../user/src/bin/01store_fault.rs)
+三个向量同址，直接对 `MemoryManagement` 下断点会先命中启动和打印的 SVC。要观察 MPU 故障，在共享入口筛选 `IPSR == 4`。若 GDB 后端暴露 `$xpsr`，可使用以下条件。也可以在调试构建的 Rust 源码中对 `handle_app_fault()` 设断点，再检查 `exception`。
+
+```gdb
+hbreak MemoryManagement if ($xpsr & 0x1ff) == 4
+```
+
+在共享入口检查 `LR = 0xffff_fffd` 和 PSP 帧范围，再到 `handle_app_fault()` 中观察 CFSR。要在写一清零之前记录 `DACCVIOL`，并用应用 ELF 确认保存的 PC 指向 `strb`。随后继续运行，核对下一项的输出和退出码。
+
+实验结束后，若 `00exit42.rs` 与 `02exit7.rs` 是按本章临时创建的，可以在确认无须保留后移走。也可以保留文件并继续显式指定 `APPS`。省去 `APPS` 时，默认打包会把 `user/src/bin/` 下的临时实验入口一并纳入。 [打包规则](../Makefile)
 
 ## 2.7 练习与参考答案
 
@@ -1732,7 +2007,7 @@ PY
 
 可以用两个反例理解为什么要分两步。假设镜像里的目标地址落在应用区内，但是第一个应用仍在执行该区域的指令。即使每次字节复制都落在合法地址，复制仍可能覆盖当前 CPU 即将执行的机器码。另一个方向是第一个应用已经退出，第二个应用的镜像却声称一个段从应用区中段一直延伸到内核或栈边界之外。此时顺序没问题，但必须拒绝目的范围。让 `validate_app()` 只处理空间约束，让 `batch::run()` 管理运行次序，便于分别解释这两个条件。
 
-`trap::run_app()` 也有对应的前提。其输入 `entry` 和 `stack_top` 都是数值，并在 Rust 与汇编之间传递。调用前应知道它们属于当前装载成功的那个应用。调用的内核线程也应处在特权 Thread mode，使用 MSP，并允许 SVC 被正常接收。若从错误的 Handler 上下文重入，就算入口地址和栈地址都正确，也无法复用这一版的现场保存路径。将这些前提写在 `Safety` 注释里，目的是让未来接入者知道调用约束跨越了 Rust 类型系统、硬件模式和生命周期三层。 [加载器调用点](../kernel/src/batch.rs#L47-L66) · [切换函数契约](../kernel/src/trap.rs#L19-L42)
+`trap::run_app()` 也有对应的前提。其输入 `entry` 和 `stack_top` 都是数值，并在 Rust 与汇编之间传递。调用前应知道它们属于当前装载成功的那个应用。调用的内核线程也应处在特权 Thread mode，使用 MSP，并允许 SVC 被正常接收。若从错误的 Handler 上下文重入，就算入口地址和栈地址都正确，也无法复用这一版的现场保存路径。将这些前提写在 `Safety` 注释里，目的是让未来接入者知道调用约束跨越了 Rust 类型系统、硬件模式和生命周期三层。 [加载器调用点](../kernel/src/batch.rs#L47-L66) · [切换函数契约](../kernel/src/trap.rs#L218-L244)
 
 应用发起系统调用时，汇编读到的每个寄存器仍然是应用给出的值。对退出码来说，一个任意 32 位整数就可以作为结果。对 `write` 来说，同样一个整数可能被解释为指针，错误就会变成对真实内存的访问。签名里的 `usize` 只提供位宽。`sys_write` 先按整数检查边界，再构造临时切片供入队复制。把验证放在转换之前，是因为验证失败时内核根本没有理由触碰这块地址。
 
