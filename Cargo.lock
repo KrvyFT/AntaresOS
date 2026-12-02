@@ -6,16 +6,24 @@ version = 4
 name = "antares-app"
 version = "0.1.0"
 dependencies = [
+ "antares-layout",
  "heapless",
+ "linked_list_allocator",
 ]
+
+[[package]]
+name = "antares-layout"
+version = "0.1.0"
 
 [[package]]
 name = "antares-os"
 version = "0.1.0"
 dependencies = [
+ "antares-layout",
  "cortex-m",
  "cortex-m-rt",
  "heapless",
+ "linked_list_allocator",
  "log",
  "nb 1.1.0",
  "stm32h7xx-hal",
@@ -170,6 +178,12 @@ dependencies = [
  "hash32",
  "stable_deref_trait",
 ]
+
+[[package]]
+name = "linked_list_allocator"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b23ac50abb8261cb38c6e2a7192d3302e0836dac1628f6a93b82b4fad185897"
 
 [[package]]
 name = "log"

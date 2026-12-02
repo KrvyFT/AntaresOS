@@ -1,3 +1,4 @@
+mod heap;
 mod syscall;
 
 use core::panic::PanicInfo;
@@ -28,6 +29,8 @@ unsafe extern "Rust" {
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start() -> ! {
+    // SAFETY: The loader starts each fresh image exactly once at this entry.
+    unsafe { heap::init() };
     let code = unsafe { main() };
     exit(code)
 }

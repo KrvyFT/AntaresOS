@@ -1,5 +1,9 @@
 [workspace]
-members = ["kernel", "apps"]
+members = ["kernel", "apps", "layout"]
 exclude = ["tools/pack"]
 default-members = ["kernel"]
 resolver = "3"
+
+[workspace.dependencies]
+antares-layout = { path = "layout" }
+linked_list_allocator = { version = "0.10", default-features = false }

@@ -1,5 +1,6 @@
 use core::{
     fmt::{self, Write},
+    mem::MaybeUninit,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -18,9 +19,13 @@ pub(crate) fn write(args: fmt::Arguments<'_>) {
         return;
     }
 
-    let buffer = &raw mut PANIC_BUFFER;
-    // SAFETY: Only the first panic after arm() may access this buffer.
-    let buffer = unsafe { &mut *buffer };
+    let buffer = (&raw mut PANIC_BUFFER).cast::<PanicBuffer>();
+    // SAFETY: The ready flag grants exclusive access. NOLOAD storage needs explicit
+    // initialization and all fields accept zero. Clear it in place to spare the panic stack.
+    let buffer = unsafe {
+        buffer.write_bytes(0, 1);
+        &mut *buffer
+    };
     let _ = buffer.write_fmt(args);
     if buffer.len == 0 {
         return;
@@ -91,7 +96,6 @@ pub(crate) fn write(args: fmt::Arguments<'_>) {
     }
 }
 
-// The linker places .bss in AXI SRAM, which DMA1 can access.
 const PANIC_CAPACITY: usize = 512;
 #[repr(C, align(32))]
 struct PanicBuffer {
@@ -99,10 +103,8 @@ struct PanicBuffer {
     len: usize,
 }
 
-static mut PANIC_BUFFER: PanicBuffer = PanicBuffer {
-    bytes: [0; PANIC_CAPACITY],
-    len: 0,
-};
+#[unsafe(link_section = ".dma.panic")]
+static mut PANIC_BUFFER: MaybeUninit<PanicBuffer> = MaybeUninit::uninit();
 
 impl Write for PanicBuffer {
     fn write_str(&mut self, text: &str) -> fmt::Result {

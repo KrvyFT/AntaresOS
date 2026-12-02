@@ -8,9 +8,7 @@ use crate::{
 use image::Image;
 pub(crate) use image::ImageError;
 
-pub(crate) const APP_START: u32 = 0x2406_0000;
-pub(crate) const APP_END: u32 = 0x2407_f000;
-pub(crate) const APP_STACK_TOP: u32 = 0x2408_0000;
+pub(crate) use antares_layout::{APP_END, APP_STACK_TOP, APP_START};
 
 pub fn _inspect(flash: &mut W25q64jv, console: &mut ConsoleDriver) {
     let result = (|| {

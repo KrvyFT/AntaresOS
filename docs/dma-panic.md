@@ -43,7 +43,7 @@ if !PANIC_DMA_READY.swap(false, Ordering::AcqRel) {
 
 ## 3. 准备 DMA 能读到的消息
 
-`PANIC_BUFFER` 是静态缓冲区，容纳最多 512 字节，并按 32 字节对齐。它属于 `.bss`，链接脚本把它放在从 `0x24000000` 开始的 AXI SRAM，DMA1 可以访问这里。 [缓冲区实现](../kernel/src/drivers/console/panic_dma.rs) · [内存布局](../kernel/memory.x) · [STM32H743 总线与内存映射](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
+`PANIC_BUFFER` 是静态缓冲区，容纳最多 512 字节，并按 32 字节对齐。它属于从 `0x24050000` 开始的 AXI SRAM `.dma` 区，DMA1 可以访问这里。该段为 `NOLOAD`，panic 路径取得独占权后会先初始化缓冲区。 [缓冲区实现](../kernel/src/drivers/console/panic_dma.rs) · [内存布局](../kernel/memory.x) · [STM32H743 总线与内存映射](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
 
 `buffer.write_fmt(args)` 会调用 `PanicBuffer::write_str()`，把 UTF-8 字节复制进缓冲区。空间不足时，代码按字符边界截断，保留已写入的部分。之后用 `as_ptr()` 取得地址，用 `buffer.len` 取得实际长度。长度为零时直接返回。
 

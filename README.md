@@ -39,7 +39,7 @@ make qspi-write
 
 `qspi-loader` 下载并校验 DevEBox 的 W25Q64 loader，默认保存到 `tools/flash/STM32H743VI_W25Q64.stldr`。其他板卡使用匹配的 `QSPI_LOADER=/绝对路径/board.stldr`。`qspi-read` 默认从 `0x90000000` 读 4096 字节到 `output/qspi-read.bin`，可以用 `QSPI_ADDR`、`QSPI_SIZE`（字节数）和 `QSPI_OUTPUT` 指定读回范围和文件。
 
-`pack-apps` 先构建用户程序，再按 `apps/src/bin/*.rs` 的文件名升序打包。目前顺序为 `00hello`、`01store_fault`、`02power`。可用 `APPS` 显式指定应用列表和顺序，用 `PROFILE=release` 打包发布版，用 `OUTPUT_DIR` 指定镜像和 QSPI 读回文件的目录，或用 `QSPI_IMAGE` 单独指定镜像路径。见[镜像格式](docs/batch-implementation.md#31-先认识-elf-和-appsimg)。
+`pack-apps` 先构建用户程序，再按 `apps/src/bin/*.rs` 的文件名升序打包。目前顺序为 `00hello`、`01store_fault`、`02power`、`03heap`。可用 `APPS` 显式指定应用列表和顺序，用 `PROFILE=release` 打包发布版，用 `OUTPUT_DIR` 指定镜像和 QSPI 读回文件的目录，或用 `QSPI_IMAGE` 单独指定镜像路径。见[镜像格式](docs/batch-implementation.md#31-先认识-elf-和-appsimg)。
 
 新生成的镜像使用 `AAPP` v1 标识。AntaresOS 也能读取已烧录的 `KAPP` v1 镜像，所以升级内核时可以继续使用原来的应用镜像。如果需要同时更新内核和应用，先烧录支持 `AAPP` 的内核，再写入新镜像。
 
@@ -53,6 +53,17 @@ cargo run --locked
 ```
 
 Cargo runner 使用 `probe-rs run --chip STM32H743VGTx`。VS Code 可以安装 probe-rs 调试扩展，通过 **Debug AntaresOS (STM32H743VGT6)** 配置构建和启动调试。配置使用仓库内的 STM32H743 SVD 文件显示外设寄存器。Linux 上若探针显示 `inaccessible`，先检查 USB 设备权限及 udev 规则。[probe-rs 安装](https://probe.rs/docs/getting-started/installation/) · [探针配置](https://probe.rs/docs/getting-started/probe-setup/)
+
+## 使用原生堆
+
+内核和应用可用 `extern crate alloc;` 引入 `Box`、`Vec` 和 `String`。内核启动时初始化 192 KiB 堆，应用每次进入 `_start` 时初始化自己的堆。应用堆大小随 ELF 的代码和静态数据体积变化。内存分区和初始化顺序见[架构说明](docs/architecture.md#链接与内存)。
+
+```sh
+make build
+make pack-apps APPS='01store_fault 03heap'
+```
+
+将这对内核和镜像烧入板后，先看到应用故障日志，再看到 `Test heap OK!` 和退出码 `0`。`03heap` 检查 128 字节对齐、动态扩容、分配失败后的数据和释放后复用，并通过系统调用发送堆上的字符串。
 
 ## 查看串口输出
 

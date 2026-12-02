@@ -3,9 +3,8 @@ const PROGRAM_HEADER_SIZE: usize = 32;
 const PT_LOAD: u32 = 1;
 const PF_X: u32 = 1;
 
-const APP_LOAD_START: u32 = 0x2406_0000;
-// The last 4 KiB of user SRAM is reserved for the stack.
-const APP_LOAD_END: u32 = 0x2407_F000;
+use antares_layout::{APP_END, APP_START};
+
 const MAX_SEGMENTS: usize = 16;
 
 pub(super) struct Segment {
@@ -71,7 +70,7 @@ pub(super) fn parse(elf: &[u8]) -> Result<(u32, Vec<Segment>), String> {
         }
         let end = dst_addr
             .checked_add(mem_len)
-            .filter(|&end| dst_addr >= APP_LOAD_START && end <= APP_LOAD_END)
+            .filter(|&end| dst_addr >= APP_START && end <= APP_END)
             .ok_or_else(|| format!("PT_LOAD {index}: address range outside application SRAM"))?;
         if segments
             .iter()

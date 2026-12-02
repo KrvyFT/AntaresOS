@@ -2,3 +2,4 @@
 /output
 /apps.img
 /tools/flash/STM32H743VI_W25Q64.stldr
+tools/pack/target

@@ -10,10 +10,15 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[build-dependencies]
+antares-layout.workspace = true
+
 [dependencies]
+antares-layout.workspace = true
 cortex-m = "0.7.10"
 cortex-m-rt = "0.7.5"
 heapless = "0.9.3"
+linked_list_allocator.workspace = true
 log = "0.4.35"
 nb = "1.1.0"
 stm32h7xx-hal = { version = "0.16.0", features = ["stm32h743v", "xspi"] }

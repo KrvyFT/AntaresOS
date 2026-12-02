@@ -9,7 +9,8 @@
 | 对象 | 地址或范围 | 用途 |
 | --- | --- | --- |
 | 内核片内 Flash | `0x0800_0000`–`0x0807_FFFF` | 当前链接脚本使用的 Flash Bank 1，放向量表、内核代码和初始化数据 |
-| 内核 AXI SRAM | `0x2400_0000`–`0x2405_FFFF` | 内核变量、MSP 栈和 panic DMA 缓冲区 |
+| DTCM | `0x2000_0000`–`0x2001_FFFF` | 内核静态数据和 MSP 栈 |
+| 内核 AXI SRAM | `0x2400_0000`–`0x2405_FFFF` | 192 KiB 堆、128 KiB 预留和 64 KiB DMA 区 |
 | 应用 AXI SRAM | `0x2406_0000`–`0x2407_FFFF` | 同一时间只装一个应用。栈占最后 4 KiB，栈顶是结束地址 `0x2408_0000` |
 | W25Q64JV 芯片偏移 | `0x000000`–`0x7FFFFF` | 8 MiB 掉电保留空间。本方案先把 `apps.img` 放在偏移 0 |
 | QUADSPI 映射窗口的已装芯片范围 | `0x9000_0000`–`0x907F_FFFF` | 启用 memory-mapped 读后，CPU 可以用窗口基址加 NOR 偏移读取。烧录工具也可用这个基址为外部存储定址 |
@@ -79,7 +80,7 @@ llvm-objdump -d target/thumbv7em-none-eabihf/release/00hello
 
 ELF 带有入口、段表、符号和调试信息，可用于检查和调试。当前 `hello` 的入口值是 `0x2406_0001`。最低位标记 Thumb，指令实际位于 `0x2406_0000`。应用链接脚本为代码与数据定义不同的 `PT_LOAD`。对每个段，`p_filesz` 是 ELF 里已有的初始化字节数，`p_memsz` 是运行时要占用的内存长度。两者的差额需要在装载时清零。直接把 ELF 文件从开头复制进 SRAM 会把文件头也写到应用入口，CPU 就无法按预期取指。见 [应用链接脚本](../apps/link.x) 和 [Arm ELF 规范](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst)。
 
-运行 `make pack-apps` 构建应用并生成 `output/apps.img`。默认按 `apps/src/bin/*.rs` 的文件名升序打包，目前是 `00hello`、`01store_fault`、`02power`。用 `PROFILE=release` 选择发布版，或者用 `APPS` 显式指定应用列表和顺序。也可以直接运行 `cargo pack -- -o output/apps.img -- <应用ELF路径>` 打包已有 ELF。
+运行 `make pack-apps` 构建应用并生成 `output/apps.img`。默认按 `apps/src/bin/*.rs` 的文件名升序打包，目前是 `00hello`、`01store_fault`、`02power`、`03heap`。用 `PROFILE=release` 选择发布版，或者用 `APPS` 显式指定应用列表和顺序。也可以直接运行 `cargo pack -- -o output/apps.img -- <应用ELF路径>` 打包已有 ELF。
 
 打包器按指定顺序读取应用 ELF，检查为小端 ARM 32 位可执行文件，提取入口和 `PT_LOAD`。Makefile 从当前源码推导应用列表，避免把残留构建产物误打包。应用仍在同一个固定 RAM 区轮流运行，应用目录存放在 NOR，更新镜像时无需重编内核。本机的 `/home/krvy/Projects/krunix/os/build.rs` 则通过 `.incbin` 把应用并入内核。
 
